@@ -9,7 +9,7 @@ const VERSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
-function parse(text: string): unknown {
+export function parse(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
@@ -20,6 +20,12 @@ function parse(text: string): unknown {
 function readId(value: unknown): string {
   if (typeof value !== "string" || !VERSION_ID.test(value)) throw new Error("cf の応答に、バージョンの ID がない");
   return value;
+}
+
+// cf がファイルに書いた結果から、バージョンの ID を読み取る
+export function readUploaded(uploaded: string, type: "deploy" | "version-upload"): string {
+  const entries = uploaded.split("\n").map(parse).filter(isObject);
+  return readId(entries.find((entry) => entry["type"] === type)?.["version_id"]);
 }
 
 // 失敗の原因のうち、HTTP の番号と Cloudflare のエラーの番号だけを取り出す
@@ -58,8 +64,7 @@ export function createCloudflare(worker: string, run: Run): Cloudflare {
         ...["workers", "versions", "create", "--prebuilt"],
         ...["--worker", worker, "--tag", commit],
       ]);
-      const entries = uploaded.split("\n").map(parse).filter(isObject);
-      return readId(entries.find((entry) => entry["type"] === "version-upload")?.["version_id"]);
+      return readUploaded(uploaded, "version-upload");
     },
     async place(shares) {
       // 合計が 100% かどうかは、cf の dry-run では分からない
