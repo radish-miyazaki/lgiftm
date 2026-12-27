@@ -1,6 +1,6 @@
 // ローカルの Git hook と CI が共通で使うチェック用スクリプト。
 //
-//   node tools/check/main.ts fast                    フォーマット、ビルド、型、秘密情報
+//   node tools/check/main.ts fast                    フォーマット、ビルド、型、秘密情報、実行時の依存、SQL
 //   node tools/check/main.ts full                    fast のすべてとテスト
 //   node tools/check/main.ts commits <head> [<除外する commit>...]   途中の commit に、秘密情報と大きすぎるファイルがないか
 import { spawn } from "node:child_process";
@@ -8,6 +8,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { comparison, findEscapes, findExternals, findUntyped } from "./boundary.ts";
 import { checkCommits, checkWorkingFiles, workingFiles } from "./contents.ts";
+import { checkGleamPackages, checkImports, checkNpmPackages } from "./dependencies.ts";
+import { checkMigrations } from "./migrations.ts";
 
 type Step = { name: string; run: () => Promise<string[]> };
 
@@ -86,12 +88,36 @@ async function checkFormat(files: string[]): Promise<string[]> {
   return results.flat();
 }
 
+async function checkDependencies(files: string[]): Promise<string[]> {
+  const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
+  const information = "build/package-information.json";
+  const exported = await inPackages(PACKAGES, (name) =>
+    run("gleam", ["export", "package-information", "--out", information], name),
+  );
+  if (exported.length > 0) return exported;
+  const isApp = (path: string) => WITH_TYPESCRIPT.some((name) => path.startsWith(`${name}/src/`));
+  return [
+    ...PACKAGES.flatMap((name) => {
+      const config = JSON.parse(read(`${name}/${information}`)) as { "gleam.toml": { dependencies: object } };
+      return checkGleamPackages(name, Object.keys(config["gleam.toml"].dependencies), read(`${name}/manifest.toml`));
+    }),
+    ...files
+      .filter((path) => posix.basename(path) === "package.json")
+      .flatMap((path) => checkNpmPackages(path, read(path))),
+    ...files
+      .filter((path) => isApp(path) && /\.(?:ts|mjs)$/.test(path))
+      .flatMap((path) => checkImports(path, read(path))),
+  ];
+}
+
 function stepsOf(mode: string): Step[] {
   const files = workingFiles(ROOT);
   const tests = files.filter((path) => posix.basename(path).endsWith(".test.ts"));
   const fast: Step[] = [
     { name: "秘密情報とファイルサイズ", run: async () => checkWorkingFiles(ROOT, files) },
     { name: "フォーマット", run: () => checkFormat(files) },
+    { name: "実行時の依存", run: () => checkDependencies(files) },
+    { name: "SQL のファイル", run: async () => checkMigrations(files) },
     { name: "ビルドと型チェック", run: () => checkTypes(files) },
   ];
   if (mode === "fast") return fast;
