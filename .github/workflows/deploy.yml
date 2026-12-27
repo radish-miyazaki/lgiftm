@@ -1,0 +1,118 @@
+name: staging へのデプロイ
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 実行するもの。ふだんは「通常」
+        type: choice
+        default: 通常
+        options:
+          - 通常
+          # 100% にした後でわざと失敗させ、前のバージョンに戻ることを確かめる
+          - 戻す練習
+          # 画面で作った Worker へのデプロイ。成功したら、この選択肢を消す
+          - 最初の 1 回
+
+permissions: {}
+
+jobs:
+  check:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check.yml
+
+  staging:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # main だけで使える
+    environment: staging
+    permissions:
+      contents: read
+    # 同時に 1 つだけデプロイする。待っている間に古くなった commit は、スクリプトがデプロイしない
+    concurrency:
+      group: staging
+      queue: max
+    env:
+      CF_SEND_TELEMETRY: "false"
+      DO_NOT_TRACK: "1"
+    outputs:
+      outcome: ${{ steps.deploy.outputs.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: mise をインストールする
+        env:
+          VERSION: 2026.12.17
+          SHA256: 0457af21d7007896544bdeab37fba8edd605e55a5937a50a8ddcb9dabc56f779
+        run: |
+          cd "$RUNNER_TEMP"
+          file="mise-v$VERSION-linux-x64.tar.xz"
+          curl --fail --silent --show-error --location --retry 3 --output "$file" \
+            "https://github.com/jdx/mise/releases/download/v$VERSION/$file"
+          echo "$SHA256  $file" | sha256sum --check
+          tar -xJf "$file"
+          echo "$RUNNER_TEMP/mise/bin" >> "$GITHUB_PATH"
+      - name: Node、pnpm、Erlang、Gleam をインストールする
+        env:
+          # mise が GitHub の API で配布ファイルの attestation を確認するときに使う
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise install --locked
+          mise bin-paths >> "$GITHUB_PATH"
+      - name: 依存パッケージをインストールする
+        run: |
+          pnpm install --frozen-lockfile
+          for package in core client server; do
+            (cd "$package" && gleam deps download)
+          done
+      - name: ビルドする
+        run: |
+          (cd server && gleam build --warnings-as-errors)
+          node_modules/.bin/cf build --mode staging
+      # secret は、このステップだけに渡す
+      - name: デプロイして確かめる
+        id: deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          FIRST_DEPLOY: ${{ inputs.mode == '最初の 1 回' }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REHEARSE_FAILURE: ${{ inputs.mode == '戻す練習' }}
+          WORKER: lgiftm-api-staging
+          WORKER_ORIGIN: ${{ secrets.WORKER_ORIGIN }}
+        run: node tools/deploy/main.ts
+
+  notify:
+    needs: [check, staging]
+    # 前の job が失敗しても、途中で止まっても知らせる
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: discord
+      deployment: false
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: Discord に送信する
+        env:
+          BEFORE: ${{ github.event.before }}
+          DEPLOY_OUTCOME: ${{ needs.staging.outputs.outcome }}
+          DEPLOY_RESULT: ${{ needs.staging.result }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          KIND: ${{ github.event_name == 'push' && 'main' || 'staging' }}
+        run: node tools/notify/main.ts "$KIND"

@@ -5,7 +5,7 @@ on:
     # edited は、base branch を変えたとき
     types: [opened, synchronize, reopened, edited]
   schedule:
-    # 毎日 7:23（日本時間）。毎時 0 分は混みやすく、実行されないことがある
+    # 毎日 7:23（日本時間）。失敗の通知に朝のうちに気づけるようにする。毎時 0 分は混みやすく、実行されないことがある
     - cron: "23 22 * * *"
   workflow_dispatch:
 

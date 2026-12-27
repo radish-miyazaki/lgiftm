@@ -4,8 +4,8 @@ on:
   pull_request:
     # edited は、base branch を変えたとき
     types: [opened, synchronize, reopened, edited]
-  push:
-    branches: [main]
+  # main では、デプロイの前に deploy.yml から呼ぶ
+  workflow_call:
 
 permissions:
   contents: read
