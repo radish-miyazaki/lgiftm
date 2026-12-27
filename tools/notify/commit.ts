@@ -27,7 +27,7 @@ async function findMechanisms(api: Api, repository: string, before: string, sha:
   return [...new Set(paths.filter((path) => typeof path === "string" && MECHANISM.test(path)).map(String))];
 }
 
-// 調べられなくても、main が動いたことは知らせる
+// 調べられなくても、main の更新は知らせる
 export async function describeCommit(api: Api, repository: string, before: string, sha: string): Promise<Commit> {
   const [pull, mechanisms] = await Promise.all([
     findPull(api, repository, sha).catch(() => undefined),

@@ -15,11 +15,12 @@ function describeDeploy({ place, result, outcome }: Deploy): string {
     return `🚨 **${name}を前のバージョンに戻せなかった。手で戻す必要がある**`;
   }
   if (outcome === "restored") return `❌ ${name}の確認に失敗したので、前のバージョンに戻した`;
-  if (result === "success" && outcome === "deployed") return `✅ ${name}に配置した`;
-  if (result === "success" && outcome === "outdated") return `${name}には配置していない（main に新しい commit がある）`;
-  if (result === "skipped") return `❌ ${name}には配置していない（その前のチェックが成功しなかった）`;
-  if (result === "cancelled") return `⚠️ ${name}への配置が途中で止まった。いまのバージョンを確かめる`;
-  return `❌ ${name}への配置に失敗した`;
+  if (result === "success" && outcome === "deployed") return `✅ ${name}にデプロイした`;
+  if (result === "success" && outcome === "outdated")
+    return `${name}にはデプロイしていない（main に新しい commit がある）`;
+  if (result === "skipped") return `❌ ${name}にはデプロイしていない（その前のチェックが成功しなかった）`;
+  if (result === "cancelled") return `⚠️ ${name}へのデプロイが途中で止まった。いまのバージョンを確かめる`;
+  return `❌ ${name}へのデプロイに失敗した`;
 }
 
 function describePull(repository: string, { sha, pull }: Commit): string {
@@ -39,7 +40,7 @@ function describeMechanisms(paths: string[] | undefined): string[] {
 
 export function mainMoved(repository: string, commit: Commit, deploy: Deploy): string {
   return [
-    `**main が動いた** ${describePull(repository, commit)}`,
+    `**main が更新された** ${describePull(repository, commit)}`,
     ...describeMechanisms(commit.mechanisms),
     `${describeDeploy(deploy)}（[実行の記録](${deploy.run})）`,
   ].join("\n");

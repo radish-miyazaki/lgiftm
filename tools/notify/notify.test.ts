@@ -118,12 +118,12 @@ const commit = { sha: SHA, pull: 7, mechanisms: [] };
 const deploy: Deploy = { place: "staging", result: "success", outcome: "deployed", run: "https://github.com/o/r/1" };
 const text = (changes: Partial<Deploy>) => mainMoved("o/r", commit, { ...deploy, ...changes });
 
-test("main が動いたことと、配置の結果を知らせる", () => {
+test("main の更新と、デプロイの結果を知らせる", () => {
   assert.equal(
     text({}),
     [
-      `**main が動いた** [aaaaaaa](https://github.com/o/r/commit/${SHA})（[PR #7](https://github.com/o/r/pull/7)）`,
-      "✅ staging に配置した（[実行の記録](https://github.com/o/r/1)）",
+      `**main が更新された** [aaaaaaa](https://github.com/o/r/commit/${SHA})（[PR #7](https://github.com/o/r/pull/7)）`,
+      "✅ staging にデプロイした（[実行の記録](https://github.com/o/r/1)）",
     ].join("\n"),
   );
 });
@@ -138,7 +138,7 @@ test("PR を通っていない commit と、仕組みの変更を目立たせる
   assert.match(unknown, /ファイルを調べられなかった/);
 });
 
-test("配置の失敗は、原因ごとに違う文面で知らせる", () => {
+test("デプロイの失敗は、原因ごとに違う文面で知らせる", () => {
   const failures = [
     text({ result: "failure", outcome: "restore-failed" }),
     text({ result: "failure", outcome: "restored" }),
@@ -158,14 +158,14 @@ test("結果が食い違うか不明なときは、成功と知らせない", ()
   assert.match(text({ result: "cancelled", outcome: "restore-failed" }), /戻せなかった/);
 });
 
-test("古い commit を配置しなかったことは、失敗と区別する", () => {
+test("古い commit をデプロイしなかったことは、失敗と区別する", () => {
   assert.match(text({ outcome: "outdated" }), /main に新しい commit がある/);
 });
 
 test("本番の結果を知らせる", () => {
   assert.match(
     productionDeployed("o/r", SHA, { ...deploy, place: "本番" }),
-    /^\*\*本番のデプロイ\*\*.*\n✅ 本番に配置した/,
+    /^\*\*本番のデプロイ\*\*.*\n✅ 本番にデプロイした/,
   );
 });
 

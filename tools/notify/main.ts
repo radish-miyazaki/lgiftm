@@ -1,6 +1,6 @@
 // Discord に知らせる。workflow から呼ぶ。
-//   node tools/notify/main.ts main         main が動いたことと、staging への配置の結果
-//   node tools/notify/main.ts production   本番への配置の結果
+//   node tools/notify/main.ts main         main の更新と、staging へのデプロイの結果
+//   node tools/notify/main.ts production   本番へのデプロイの結果
 import { setTimeout } from "node:timers/promises";
 import { createApi } from "../check-vulnerabilities/api.ts";
 import { describeCommit } from "./commit.ts";
