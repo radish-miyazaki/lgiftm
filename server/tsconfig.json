@@ -2,8 +2,8 @@
   "extends": "../tsconfig.json",
   "compilerOptions": {
     "lib": ["esnext"],
-    "types": [],
+    "types": ["@cloudflare/workers-types"],
     "rootDirs": ["src", "build/dev/javascript/server"]
   },
-  "include": ["src/**/*.ts", "build/boundary.ts"]
+  "include": ["src/**/*.ts", "build/boundary.ts", "../cloudflare.config.ts"]
 }
