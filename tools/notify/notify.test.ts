@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createApi } from "../check-vulnerabilities/api.ts";
 import { describeCommit } from "./commit.ts";
 import { send } from "./discord.ts";
-import { type Deploy, mainMoved, productionDeployed } from "./messages.ts";
+import { deployed, type Deploy, mainMoved } from "./messages.ts";
 
 const WEBHOOK = "https://discord.com/api/webhooks/1/secret-value";
 const SHA = "a".repeat(40);
@@ -162,11 +162,12 @@ test("古い commit をデプロイしなかったことは、失敗と区別す
   assert.match(text({ outcome: "outdated" }), /main に新しい commit がある/);
 });
 
-test("本番の結果を知らせる", () => {
+test("手動で実行したデプロイは、main の更新と区別して知らせる", () => {
   assert.match(
-    productionDeployed("o/r", SHA, { ...deploy, place: "本番" }),
-    /^\*\*本番のデプロイ\*\*.*\n✅ 本番にデプロイした/,
+    deployed("o/r", SHA, { ...deploy, place: "本番" }),
+    /^\*\*本番のデプロイ（手動）\*\*.*\n✅ 本番にデプロイした/,
   );
+  assert.match(deployed("o/r", SHA, deploy), /^\*\*staging のデプロイ（手動）\*\*.*\n✅ staging にデプロイした/);
 });
 
 test("設定が足りないときは、送信せずに失敗にする", () => {
@@ -177,5 +178,5 @@ test("設定が足りないときは、送信せずに失敗にする", () => {
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /Webhook の URL が設定されていない/);
   assert.match(run("production", {}).stderr, /GITHUB_REPOSITORY/);
-  assert.match(run("other", env).stderr, /main か production/);
+  assert.match(run("other", env).stderr, /どれかを指定する/);
 });

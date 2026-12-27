@@ -46,7 +46,9 @@ export function mainMoved(repository: string, commit: Commit, deploy: Deploy): s
   ].join("\n");
 }
 
-export function productionDeployed(repository: string, sha: string, deploy: Deploy): string {
+// main の更新ではなく、手動で実行したデプロイ
+export function deployed(repository: string, sha: string, deploy: Deploy): string {
   const commit = `[${sha.slice(0, 7)}](https://github.com/${repository}/commit/${sha})`;
-  return `**本番のデプロイ** ${commit}\n${describeDeploy(deploy)}（[実行の記録](${deploy.run})）`;
+  const place = deploy.place === "staging" ? "staging " : deploy.place;
+  return `**${place}のデプロイ（手動）** ${commit}\n${describeDeploy(deploy)}（[実行の記録](${deploy.run})）`;
 }
