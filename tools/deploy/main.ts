@@ -9,7 +9,6 @@ import { checkBuild } from "./build.ts";
 import { createCloudflare, type Run } from "./cf.ts";
 import { createConfirm } from "./confirm.ts";
 import { deploy, type Options } from "./deploy.ts";
-import { deployFirst } from "./first.ts";
 
 const STAGING = "lgiftm-api-staging";
 const ROOT = join(import.meta.dirname, "../..");
@@ -68,22 +67,18 @@ try {
   const api = createApi({ fetch, token: process.env["GITHUB_TOKEN"], wait: setTimeout });
   const normal = createConfirm({ origin: read("WORKER_ORIGIN"), worker, fetch, wait: setTimeout });
   const confirm = process.env["REHEARSE_FAILURE"] === "true" ? rehearse(normal, worker) : normal;
-  const isFirst = process.env["FIRST_DEPLOY"] === "true";
-  if (isFirst && worker !== STAGING) throw new Error("最初のデプロイの指定は、staging だけで使える");
   await checkBuild(join(ROOT, ".cloudflare/output/v1"), worker);
   const run = createRun(await mkdtemp(join(tmpdir(), "deploy-")));
-  const options: Omit<Options, "cloudflare"> = {
+  const outcome = await deploy({
     commit,
+    cloudflare: createCloudflare(worker, run),
     confirm,
     async isLatest() {
       const main = await api.get(`https://api.github.com/repos/${repository}/commits/main`);
       return typeof main === "object" && main !== null && "sha" in main && main.sha === commit;
     },
     log: console.log,
-  };
-  const outcome = isFirst
-    ? await deployFirst(worker, run, options)
-    : await deploy({ ...options, cloudflare: createCloudflare(worker, run) });
+  });
   if (process.env["GITHUB_OUTPUT"]) await appendFile(process.env["GITHUB_OUTPUT"], `outcome=${outcome}\n`);
   if (outcome === "restored" || outcome === "restore-failed") process.exitCode = 1;
 } catch (error) {
