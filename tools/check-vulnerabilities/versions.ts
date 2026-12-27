@@ -59,13 +59,16 @@ function readTools(text: string): Versions {
   return { targets, unread };
 }
 
+// 同じリポジトリの workflow の呼び出し。呼び出し先のファイルは、それ自体を読むので、ここでは調べない
+const LOCAL_WORKFLOW = /^\s*uses: \.\/\.github\/workflows\/[\w-]+\.ya?ml$/;
+
 function readWorkflow(text: string): Versions {
   const targets: Target[] = [];
   const unread: string[] = [];
   const isMise = text.includes("jdx/mise/releases");
   let hasMise = false;
   for (const line of text.split("\n").filter((text) => !/^\s*#/.test(text))) {
-    if (/\buses["']?\s*:/.test(line)) {
+    if (/\buses["']?\s*:/.test(line) && !LOCAL_WORKFLOW.test(line)) {
       const [, name, commit, version] =
         /^\s*(?:- )?uses: ([\w.-]+\/[\w.-]+)(?:\/\S+)?@([0-9a-f]{40}) # v(\d+\.\d+\.\d+)$/.exec(line) ?? [];
       if (name && commit && version) targets.push({ label: "GitHub Actions", name, version, commit });
