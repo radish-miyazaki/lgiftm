@@ -1,0 +1,28 @@
+# 新しいバージョンへの更新を、月 1 回、種類ごとに 1 つの PR にまとめる。
+# Node、Erlang、Gleam、pnpm 本体、mise、Hex のパッケージには対応していないので、手で更新する。
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    # 公開から 7 日たっていないバージョンには更新しない。pnpm-workspace.yaml の minimumReleaseAge と同じ
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        patterns: ["*"]
+    ignore:
+      # メジャーバージョンは、mise.toml の Node に合わせて手で上げる
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
