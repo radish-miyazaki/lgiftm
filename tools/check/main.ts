@@ -75,7 +75,11 @@ async function checkTypes(files: string[]): Promise<string[]> {
   const built = await inPackages(PACKAGES, (name) => run("gleam", ["build", "--warnings-as-errors"], name));
   if (built.length > 0) return built;
   const compared = PACKAGES.map((name) => ({ name, ...compare(name, files) }));
-  const folders = [".", ...compared.filter(({ needsTsc }) => needsTsc).map(({ name }) => name)];
+  // テストは Node の型も使うので、別の設定でチェックする
+  const tests = WITH_TYPESCRIPT.map((name) => `${name}/test`).filter((folder) =>
+    files.some((path) => path.startsWith(`${folder}/`) && path.endsWith(".ts")),
+  );
+  const folders = [".", ...compared.filter(({ needsTsc }) => needsTsc).map(({ name }) => name), ...tests];
   const typed = await inPackages(folders, (folder) => run(inNode("tsc"), ["--project", "."], folder));
   return [...compared.flatMap(({ problems }) => problems), ...typed];
 }

@@ -13,8 +13,6 @@ on:
           - 通常
           # 100% にした後でわざと失敗させ、前のバージョンに戻ることを確かめる
           - 戻す練習
-          # 画面で作った Worker へのデプロイ。成功したら、この選択肢を消す
-          - 最初の 1 回
 
 permissions: {}
 
@@ -80,7 +78,6 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          FIRST_DEPLOY: ${{ inputs.mode == '最初の 1 回' }}
           GITHUB_TOKEN: ${{ github.token }}
           REHEARSE_FAILURE: ${{ inputs.mode == '戻す練習' }}
           WORKER: lgiftm-api-staging
