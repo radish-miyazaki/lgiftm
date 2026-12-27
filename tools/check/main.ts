@@ -1,0 +1,126 @@
+// 手元でも CI でも、同じ形で呼べる検査。
+//
+//   node tools/check/main.ts fast                    整形、ビルド、型、秘密情報
+//   node tools/check/main.ts full                    fast のすべてとテスト
+//   node tools/check/main.ts commits <先端> [<除く commit>...]   途中の commit に、秘密情報と大きすぎるファイルがないか
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join, posix } from "node:path";
+import { comparison, findEscapes, findExternals, findUntyped } from "./boundary.ts";
+import { checkCommits, checkWorkingFiles, workingFiles } from "./contents.ts";
+
+type Step = { name: string; run: () => Promise<string[]> };
+
+const ROOT = join(import.meta.dirname, "../..");
+const PACKAGES = ["core", "client", "server"];
+const WITH_TYPESCRIPT = ["client", "server"];
+const FORMATTED = /\.(?:ts|json|css)$/;
+// 整形の道具より前からあるもの
+const NOT_FORMATTED = /^tools\/check-files\//;
+
+// 失敗したときだけ、出力を返す
+function run(command: string, args: string[], folder = "."): Promise<string[]> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { cwd: join(ROOT, folder), stdio: ["ignore", "pipe", "pipe"] });
+    const output: Buffer[] = [];
+    child.stdout.on("data", (data: Buffer) => output.push(data));
+    child.stderr.on("data", (data: Buffer) => output.push(data));
+    child.on("error", (error) => resolve([`${command} を動かせない（${error.message}）`]));
+    child.on("close", (code) => {
+      const text = Buffer.concat(output).toString("utf8").trimEnd();
+      resolve(code === 0 ? [] : [`${folder}: ${command} ${args[0]} が失敗した（${code}）\n${text}`]);
+    });
+  });
+}
+
+const inPackages = async (names: string[], step: (name: string) => Promise<string[]>) =>
+  (await Promise.all(names.map(step))).flat();
+const inNode = (name: string) => join(ROOT, "node_modules/.bin", name);
+
+// 型定義と実装を比べるファイルを作り、数を数える。外部関数も TypeScript もなければ、tsc に渡すものがない
+function compare(name: string, files: string[]): { problems: string[]; needsTsc: boolean } {
+  const problems: string[] = [];
+  const externals = files
+    .filter((path) => path.startsWith(`${name}/`) && path.endsWith(".gleam"))
+    .flatMap((path) => {
+      const [, folder, ...rest] = path.split("/");
+      const module = rest.join("/").replace(/\.gleam$/, "");
+      const found = findExternals(module, readFileSync(join(ROOT, path), "utf8"));
+      if (found.externals.length > 0 && folder !== "src") found.problems.push(`${path}: 外部関数は src に置く`);
+      problems.push(...found.problems);
+      const declarations = join(ROOT, name, "build/dev/javascript", name, `${module}.d.mts`);
+      if (found.externals.length > 0 || WITH_TYPESCRIPT.includes(name)) {
+        if (existsSync(declarations)) problems.push(...findUntyped(module, readFileSync(declarations, "utf8")));
+        else problems.push(`${path}: 型定義が作られていない`);
+      }
+      return found.externals;
+    });
+  if (!WITH_TYPESCRIPT.includes(name)) {
+    if (externals.length > 0) problems.push(`${name}: 外部関数を置かない`);
+    return { problems, needsTsc: false };
+  }
+  const implementations = files.filter((path) => path.startsWith(`${name}/`) && path.endsWith(".ts"));
+  for (const path of implementations) {
+    problems.push(...findEscapes(path, readFileSync(join(ROOT, path), "utf8")));
+  }
+  writeFileSync(join(ROOT, name, "build/boundary.ts"), comparison(name, externals));
+  console.log(`  ${name}: 外部関数と外部の型を ${externals.length} 個、突き合わせます`);
+  return { problems, needsTsc: externals.length > 0 || implementations.length > 0 };
+}
+
+async function checkTypes(files: string[]): Promise<string[]> {
+  const built = await inPackages(PACKAGES, (name) => run("gleam", ["build", "--warnings-as-errors"], name));
+  if (built.length > 0) return built;
+  const compared = PACKAGES.map((name) => ({ name, ...compare(name, files) }));
+  const folders = [".", ...compared.filter(({ needsTsc }) => needsTsc).map(({ name }) => name)];
+  const typed = await inPackages(folders, (folder) => run(inNode("tsc"), ["--project", "."], folder));
+  return [...compared.flatMap(({ problems }) => problems), ...typed];
+}
+
+async function checkFormat(files: string[]): Promise<string[]> {
+  const others = files.filter((path) => FORMATTED.test(path) && !NOT_FORMATTED.test(path));
+  const results = await Promise.all([
+    inPackages(PACKAGES, (name) => run("gleam", ["format", "--check"], name)),
+    run(inNode("prettier"), ["--check", ...others]),
+  ]);
+  return results.flat();
+}
+
+function stepsOf(mode: string): Step[] {
+  const files = workingFiles(ROOT);
+  const tests = files.filter((path) => posix.basename(path).endsWith(".test.ts"));
+  const fast: Step[] = [
+    { name: "秘密情報と大きさ", run: async () => checkWorkingFiles(ROOT, files) },
+    { name: "整形", run: () => checkFormat(files) },
+    { name: "ビルドと型", run: () => checkTypes(files) },
+  ];
+  if (mode === "fast") return fast;
+  return [
+    ...fast,
+    { name: "Gleam のテスト", run: () => inPackages(PACKAGES, (name) => run("gleam", ["test"], name)) },
+    { name: "TypeScript のテスト", run: () => run("node", ["--test", ...tests]) },
+  ];
+}
+
+async function runSteps(steps: Step[]): Promise<boolean> {
+  let isOk = true;
+  for (const { name, run } of steps) {
+    const start = performance.now();
+    const problems = await run();
+    console.log(`${problems.length === 0 ? "合格" : "不合格"} ${name}（${Math.round(performance.now() - start)}ms）`);
+    for (const problem of problems) console.error(problem);
+    isOk &&= problems.length === 0;
+  }
+  return isOk;
+}
+
+const [mode, tip, ...known] = process.argv.slice(2);
+if (mode === "commits" && tip) {
+  const problems = checkCommits(ROOT, tip, known);
+  for (const problem of problems) console.error(problem);
+  process.exitCode = problems.length === 0 ? 0 : 1;
+} else if (mode === "fast" || mode === "full") {
+  process.exitCode = (await runSteps(stepsOf(mode))) ? 0 : 1;
+} else {
+  throw new Error("fast、full、commits <先端> のどれかを指定する");
+}
