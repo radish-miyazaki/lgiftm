@@ -1,0 +1,36 @@
+name: 週 1 回のお知らせ
+
+on:
+  schedule:
+    # 毎週月曜 8:11（日本時間）。毎日の脆弱性のチェックの後に実行する。毎時 0 分は混みやすく、実行されないことがある
+    - cron: "11 23 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # main だけで使える
+    environment:
+      name: discord
+      deployment: false
+    permissions:
+      # 毎日のチェックの、最後の実行日時を調べる
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      # ログは公開されるので、内容は Discord だけに送る
+      - name: Discord に送信する
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/notify/main.ts weekly
