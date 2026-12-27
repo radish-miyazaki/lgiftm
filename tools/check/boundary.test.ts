@@ -8,7 +8,7 @@ import { comparison, findEscapes, findExternals, findUntyped } from "./boundary.
 
 const external = (rest: string, path = "./a_ffi.ts") => `@external(javascript, "${path}", "run")\n${rest}\n`;
 
-test("外部関数と外部の型を読む", () => {
+test("外部関数と外部の型を読み取る", () => {
   const source = `${external("pub fn one(a: Int) -> Int")}${external("@internal\npub fn two() -> Nil")}${external("pub type Three")}`;
   const { externals, problems } = findExternals("client/a", source);
   assert.deepEqual(problems, []);
@@ -29,7 +29,7 @@ test("コメントと文字列の中は数えない", () => {
   assert.equal(externals.length, 1);
 });
 
-test("比べられない外部関数を断る", () => {
+test("型を比較できない外部関数を拒否する", () => {
   const cases = [
     external("fn hidden() -> Int"),
     external("pub fn plain() -> Int", "./a_ffi.mjs"),
@@ -41,7 +41,7 @@ test("比べられない外部関数を断る", () => {
   for (const source of cases) assert.equal(findExternals("a", source).problems.length, 1, source);
 });
 
-test("型の確認をすり抜ける書き方を断る", () => {
+test("型チェックを回避する書き方を拒否する", () => {
   const cases = [
     "const a = b as string;",
     "const a = b as unknown as string;",
@@ -54,7 +54,7 @@ test("型の確認をすり抜ける書き方を断る", () => {
   for (const source of cases) assert.equal(findEscapes("a.ts", source).length, 1, source);
 });
 
-test("すり抜けではない書き方を通す", () => {
+test("型チェックを回避しない書き方を許可する", () => {
   const source = `import type { A as B } from "./b.ts";
 import { type C as D, e } from "./c.ts";
 const list = [1, 2] as const;
@@ -64,7 +64,7 @@ export const f = (a: B, d: D): unknown => e(a, d, list, text);
   assert.deepEqual(findEscapes("a.ts", source), []);
 });
 
-test("型を付けていない外部の型を断る", () => {
+test("型を付けていない外部の型を拒否する", () => {
   assert.equal(findUntyped("a", "export type Canvas$ = any;\n").length, 1);
   assert.equal(findUntyped("a", "export type Box$<I> = any;\n").length, 1);
   assert.deepEqual(
@@ -73,7 +73,7 @@ test("型を付けていない外部の型を断る", () => {
   );
 });
 
-test("外部関数の数だけ、比べる行を作る", () => {
+test("外部関数の数だけ、型を比較する行を生成する", () => {
   const { externals } = findExternals("client/a", external("pub fn one() -> Int") + external("pub type Two"));
   const text = comparison("client", externals);
   assert.equal(text.match(/^const _\d+: Same</gm)?.length, 2);
@@ -81,7 +81,7 @@ test("外部関数の数だけ、比べる行を作る", () => {
   assert.match(text, /from "\.\.\/src\/client\/a_ffi\.ts"/);
 });
 
-test("型がずれていれば、tsc が落ちる", (t) => {
+test("型が一致しなければ、tsc が失敗する", (t) => {
   const root = mkdtempSync(join(tmpdir(), "check-"));
   t.after(() => rmSync(root, { recursive: true }));
   const write = (path: string, text: string) => {

@@ -1,8 +1,8 @@
-name: ファイルの検査
+name: ファイルのチェック
 
 on:
   pull_request:
-    # edited は、送り先の branch を変えたとき
+    # edited は、base branch を変えたとき
     types: [opened, synchronize, reopened, edited]
 
 permissions:
@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # HEAD は、送り先（HEAD^1）と PR の先端（HEAD^2）を合わせた commit になる
+      # HEAD は、base branch（HEAD^1）と PR の HEAD（HEAD^2）の merge commit になる
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -22,8 +22,8 @@ jobs:
         with:
           node-version: 26.15.1
           package-manager-cache: false
-      # 検査は、送り先にあるものを使う。PR での変更は、merge した後から効く
-      - name: 置いてよいファイルだけかを調べる
+      # チェックには base branch のスクリプトを使う。PR での変更は、merge した後から有効になる
+      - name: 許可したファイルだけかをチェックする
         shell: bash
         run: |
           check=tools/check-files
@@ -32,5 +32,5 @@ jobs:
             check="$RUNNER_TEMP/$check"
           fi
           node "$check/main.ts" HEAD^1 HEAD^2
-      - name: 検査を試験する
+      - name: チェック用スクリプトをテストする
         run: node --test tools/check-files/main.test.ts

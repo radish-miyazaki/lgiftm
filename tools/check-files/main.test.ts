@@ -54,7 +54,7 @@ beforeEach(() => {
   git("clean", "-qfdx");
 });
 
-describe("断るファイル", () => {
+describe("拒否するファイル", () => {
   const files: Record<string, string | Buffer> = {
     "memo.md": "dummy\n",
     "MEMO.MD": "dummy\n",
@@ -97,11 +97,11 @@ describe("断るファイル", () => {
     git("commit", "-qm", "変更");
     denied("変更しないと決めた");
   });
-  test("この検査のファイルの削除", () => {
+  test("このチェックのファイルの削除", () => {
     commit({ "tools/check-files/main.ts": "export {};\n" });
     git("rm", "-q", "tools/check-files/main.ts");
     commit();
-    denied("消せない");
+    denied("削除できない");
   });
   test("symlink", () => {
     symlinkSync("README.md", join(repo, "link.ts"));
@@ -115,32 +115,32 @@ describe("断るファイル", () => {
   });
 });
 
-describe("断る中身", () => {
+describe("拒否する内容", () => {
   const long = "A".repeat(400);
   const contents: Record<string, string | Buffer> = {
     バイナリ: Buffer.from([1, 0, 2]),
-    "UTF-8 ではない文字": Buffer.from([0xff, 0xfe, 0x41]),
+    "UTF-8 ではないテキスト": Buffer.from([0xff, 0xfe, 0x41]),
     画像: `const a = "data:image/png;base64,${long}";\n`,
-    書体: `const a = "url(data:font/woff2;base64,${long})";\n`,
+    フォント: `const a = "url(data:font/woff2;base64,${long})";\n`,
     "大きな SVG": `const a = '<svg viewBox="0 0 1 1"><path d="${long}"/></svg>';\n`,
     図: `const a = {"type": "${"excali"}draw/clipboard"};\n`,
   };
   for (const [name, data] of Object.entries(contents)) {
     test(name, () => {
       commit({ "a.ts": data });
-      denied("UTF-8 の文章ではない|埋め込まれている");
+      denied("UTF-8 のテキストではない|埋め込まれている");
     });
   }
 });
 
-describe("範囲の commit を 1 つずつ見る", () => {
-  test("足してから消した文書", () => {
+describe("範囲内の commit を 1 つずつチェックする", () => {
+  test("追加してから削除した文書", () => {
     commit({ "memo.md": "dummy\n" });
     git("rm", "-q", "memo.md");
     commit();
     denied("memo.md");
   });
-  test("名前を変えて消した文書", () => {
+  test("名前を変えて削除した文書", () => {
     commit({ "a.ts": "export {};\n" });
     git("mv", "a.ts", "a.md");
     commit();
@@ -159,14 +159,14 @@ describe("範囲の commit を 1 つずつ見る", () => {
     commit({ "merged.md": "dummy\n" });
     denied("side.md[^]*merged.md");
   });
-  test("範囲の外の文書は見ない", () => {
+  test("範囲外の文書はチェックしない", () => {
     commit({ "old.md": "dummy\n" });
     git("tag", "-f", "base");
     commit({ "a.ts": "export {};\n" });
     const r = check("base");
     assert.equal(r.code, 0, r.text);
   });
-  test("出力は短く、見つけた中身を出さない", () => {
+  test("出力は短く、見つけた内容を出さない", () => {
     commit(Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${i}/${"x".repeat(200)}/${"y".repeat(100)}.md`, "ひみつの文章\n"])));
     const r = check();
     assert.equal(r.code, 1);
@@ -174,7 +174,7 @@ describe("範囲の commit を 1 つずつ見る", () => {
   });
 });
 
-describe("通すファイル", () => {
+describe("許可するファイル", () => {
   test("ソースコードと、名前で許可したファイル", () => {
     commit({ "src/a.ts": "// 動きを計算する\nexport {};\n", "client/package.json": "{}\n", ".github/workflows/a.yml": "a: 1\n", "empty.css": "" });
     passed();
@@ -183,7 +183,7 @@ describe("通すファイル", () => {
     commit({ "a.ts": `const a = ["data:image/gif;base64,R0lGODlhAQABAAAAACw=", '<svg onload="x()"></svg>'];\n` });
     passed();
   });
-  test("変更のない範囲と、文書を消すだけの commit", () => {
+  test("変更のない範囲と、文書を削除するだけの commit", () => {
     passed();
     commit({ "old.md": "dummy\n" });
     git("tag", "-f", "base");
@@ -193,6 +193,6 @@ describe("通すファイル", () => {
   });
 });
 
-test("調べられないときは失敗する", () => {
+test("チェックできないときは失敗する", () => {
   for (const args of [["main"], ["main", "nothing"], ["--all", "HEAD"]]) assert.notEqual(run("node", [join(tool, "main.ts"), ...args]).code, 0);
 });

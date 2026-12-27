@@ -1,17 +1,17 @@
-// このリポジトリに置いてよいファイルだけかを、範囲の commit ごとに調べる。
-// 途中で足して後で消したファイルも見つける。置いてよいものは allowlist.json に書く。
+// このリポジトリに置いてよいファイルだけかを、範囲内の commit ごとにチェックする。
+// 途中で追加して後で削除したファイルも見つける。置いてよいものは allowlist.json に書く。
 //
-//   node tools/check-files/main.ts <基点> <先端>
+//   node tools/check-files/main.ts <base> <head>
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Allowlist = {
-  // 中身まで固定するファイル。パスから blob の ID を引く
+  // 内容まで固定するファイル。パスから blob の ID を引く
   pinned: Record<string, string>;
-  // 拡張子。先頭の点は付けない
+  // 拡張子。先頭のドットは付けない
   extensions: string[];
-  // 拡張子では決められないファイル。「/」があればパス、なければ名前で比べる。「*」は 1 階層の中だけに合う
+  // 拡張子では決められないファイル。「/」があればパス、なければ名前で比べる。「*」は 1 階層の中だけに一致する
   files: string[];
 };
 type Change = { path: string; mode: string; blob: string; deleted: boolean };
@@ -42,37 +42,37 @@ function isListed(path: string): boolean {
   });
 }
 
-// 断る理由を返す。置いてよければ undefined
+// 拒否する理由を返す。置いてよければ undefined
 function checkPath({ path, mode, blob, deleted }: Change): string | undefined {
   if (Object.hasOwn(allow.pinned, path)) return !deleted && mode === "100644" && blob === allow.pinned[path] ? undefined : "変更しないと決めたファイルが変わっている";
-  if (deleted) return path.startsWith("tools/check-files/") ? "この検査のファイルは消せない" : undefined;
+  if (deleted) return path.startsWith("tools/check-files/") ? "このチェックのファイルは削除できない" : undefined;
   if (mode !== "100644" && mode !== "100755") return "通常のファイルではない（symlink か submodule）";
   if (!/^[A-Za-z0-9._@+/-]+$/.test(path)) return "パスに使えない文字がある";
   const folders = path.toLowerCase().split("/");
   const [, ...extensions] = folders.pop()!.split(".");
   if (folders.some((f) => DOCUMENT_FOLDERS.has(f))) return "文書のフォルダは許可リストにない";
   if (isListed(path)) return undefined;
-  if (extensions.length === 0 || extensions.some((e) => DOCUMENT_EXTENSIONS.has(e))) return "文書か画像か書庫の形式で、許可リストにない";
+  if (extensions.length === 0 || extensions.some((e) => DOCUMENT_EXTENSIONS.has(e))) return "文書か画像かアーカイブの形式で、許可リストにない";
   return folders[0] !== ".claude" && allow.extensions.includes(extensions.at(-1)!) ? undefined : "許可リストにない形式";
 }
 
-// 名前だけをソースコードにした、画像や書庫などを見つける。短い埋め込みは通す
+// 名前だけをソースコードにした、画像やアーカイブなどを見つける。短い埋め込みは許可する
 function checkContent(data: Buffer): string | undefined {
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(data);
   } catch {
-    return "UTF-8 の文章ではない";
+    return "UTF-8 のテキストではない";
   }
-  if (text.includes("\0")) return "UTF-8 の文章ではない";
+  if (text.includes("\0")) return "UTF-8 のテキストではない";
   const isEmbedded =
     /data:(?:image|application|font|audio|video)\/[\w.+-]+[^,"'\s]{0,60},[\w%+/=.-]{200}/i.test(text) ||
     /"type"\s*:\s*"excalidraw|<mx(?:file|graphmodel)\b/i.test(text) ||
     text.split(/<svg/i).slice(1).some((s) => s.search(/<\/svg/i) >= 400);
-  return isEmbedded ? "画像か図か書体が、文字の形で埋め込まれている" : undefined;
+  return isEmbedded ? "画像か図かフォントが、テキストとして埋め込まれている" : undefined;
 }
 
-// commit ごとの変更。merge では、どの親との違いも見る
+// commit ごとの変更。merge では、すべての親との差分をチェックする
 function changesOf(commits: string[]): Map<string, Change[]> {
   const parts = git(["diff-tree", "--stdin", "-r", "-m", "--root", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none"], `${commits.join("\n")}\n`).toString("utf8").split("\0");
   const found = new Map<string, Change[]>(commits.map((c) => [c, []]));
@@ -106,12 +106,12 @@ function check(base: string, tip: string): string[] {
       if (why) problems.add(`${commit.slice(0, 9)} ${JSON.stringify(change.path.slice(0, 200))}: ${why}`);
     }
   }
-  console.log(`${commits.length} 個の commit を調べました`);
+  console.log(`${commits.length} 個の commit をチェックしました`);
   return [...problems];
 }
 
 const [base, tip] = process.argv.slice(2);
-if (!base || !tip) throw new Error("基点と先端を指定する");
+if (!base || !tip) throw new Error("base と head を指定する");
 const problems = check(base, tip);
 if (problems.length > 0) {
   console.error(`置けないファイルがあります（${problems.length} 件）`);
