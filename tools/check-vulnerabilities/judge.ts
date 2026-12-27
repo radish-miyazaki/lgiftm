@@ -32,7 +32,7 @@ export function merge(findings: Finding[]): Finding[] {
   return merged;
 }
 
-function compare(a: number[], b: number[]): number {
+export function compare(a: number[], b: number[]): number {
   const index = a.findIndex((part, i) => part !== (b[i] ?? 0));
   if (index !== -1) return a[index]! - (b[index] ?? 0);
   return b.slice(a.length).some((part) => part > 0) ? -1 : 0;
