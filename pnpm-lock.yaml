@@ -20,6 +20,9 @@ importers:
       cf:
         specifier: 1.2.0
         version: 1.2.0(@types/node@26.6.12)
+      minimist:
+        specifier: 1.2.5
+        version: 1.2.5
       prettier:
         specifier: 3.10.3
         version: 3.10.3
@@ -639,6 +642,9 @@ packages:
       kerberos:
         optional: true
 
+  minimist@1.2.5:
+    resolution: {integrity: sha512-FM9nNUYrRBAELZQT3xeZQ7fmMOBg6nWNmJKTcgsJeaLstP/UODVpGsr5OhXhhXg6f+qtJ8uiZ+PUxkDWcgIXLw==}
+
   nanoid@3.3.20:
     resolution: {integrity: sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==}
     engines: {node: ^10 || ^12 || ^13.7 || ^14 || >=15.0.1}
@@ -1203,6 +1209,8 @@ snapshots:
       - '@types/node'
       - bufferutil
       - utf-8-validate
+
+  minimist@1.2.5: {}
 
   nanoid@3.3.20: {}
 
