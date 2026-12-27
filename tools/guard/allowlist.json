@@ -1,0 +1,22 @@
+{
+  "pinned": {
+    "README.md": "ea6fe195eeda586eb7c013076a9fe9283795f5d3"
+  },
+  "extensions": ["ts", "mjs", "gleam", "css", "sql"],
+  "files": [
+    ".gitignore",
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+    "gleam.toml",
+    "manifest.toml",
+    "wrangler.toml",
+    "wrangler.jsonc",
+    ".github/dependabot.yml",
+    ".github/workflows/*.yml",
+    ".claude/settings.json",
+    "tools/guard/allowlist.json",
+    "tools/guard/claude.sh",
+    "tools/guard/entry.sh"
+  ]
+}

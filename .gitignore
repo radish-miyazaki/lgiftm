@@ -1,0 +1,27 @@
+# 手元だけのもの
+.claude/settings.local.json
+.claude/.cc-writes/
+.env
+.env.*
+.DS_Store
+
+# 文書と画像は、許可したものだけを置く
+*.md
+*.mdx
+*.txt
+*.pdf
+*.doc
+*.docx
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+/docs/
+/adr/
+!/README.md
+
+# 作られるもの
+node_modules/
+build/
+dist/
