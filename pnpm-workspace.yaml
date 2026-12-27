@@ -1,0 +1,10 @@
+# 公開から 7 日たっていない版を入れない（分）
+minimumReleaseAge: 10080
+# 前の版より出どころの証明が弱くなった版を入れない
+trustPolicy: no-downgrade
+# 依存の中のスクリプトを動かさない
+ignoreScripts: true
+saveExact: true
+# 決めた版と違う pnpm を取りに行かず、依存がずれていても勝手に入れない
+pmOnFail: error
+verifyDepsBeforeRun: error

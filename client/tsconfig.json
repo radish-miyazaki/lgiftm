@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "types": [],
+    "rootDirs": ["src", "build/dev/javascript/client"]
+  },
+  "include": ["src/**/*.ts", "build/boundary.ts"]
+}
