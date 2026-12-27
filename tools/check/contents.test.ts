@@ -30,7 +30,7 @@ test("秘密情報を見つけ、行の番号を返す", () => {
   for (const text of cases) assert.equal(findSecret(`one\ntwo\n${text}\n`)?.line, 3, text.slice(0, 12));
 });
 
-test("秘密情報ではないものを通す", () => {
+test("秘密情報ではないものを許可する", () => {
   const cases = [
     "const token = readToken(environment);",
     `"integrity": "sha512-${filler}=="`,
@@ -42,7 +42,7 @@ test("秘密情報ではないものを通す", () => {
   for (const text of cases) assert.equal(findSecret(text), undefined, text);
 });
 
-test("名前と大きさで断る", () => {
+test("ファイル名とファイルサイズで拒否する", () => {
   const read = () => Buffer.from("");
   for (const path of [".env", "server/.dev.vars", ".env.local", "a/key.pem", "id_ed25519"]) {
     assert.equal(checkFile(path, 1, read).length, 1, path);
@@ -72,7 +72,7 @@ function repository(t: TestContext) {
   return { root, commit };
 }
 
-test("途中の commit で足して消した秘密情報を見つける", (t) => {
+test("途中の commit で追加して削除した秘密情報を見つける", (t) => {
   const { root, commit } = repository(t);
   const base = commit("a.ts", "1\n");
   commit("a.ts", `// ${TOKEN}\n`);
@@ -90,7 +90,7 @@ test("commit メッセージの秘密情報を見つける", (t) => {
   assert.equal(checkCommits(root, commit("a.ts", "2\n", TOKEN), [base]).length, 1);
 });
 
-test("まだ commit していないファイルも見て、無視するファイルは見ない", (t) => {
+test("まだ commit していないファイルもチェックし、Git が無視するファイルはチェックしない", (t) => {
   const { root, commit } = repository(t);
   commit(".gitignore", "build\n");
   writeFileSync(join(root, "build"), TOKEN);

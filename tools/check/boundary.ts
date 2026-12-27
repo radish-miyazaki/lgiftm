@@ -1,5 +1,5 @@
-// Gleam の外部関数と、その TypeScript の実装の型を突き合わせるファイルを作る。
-// Gleam は外部関数の型を実装と比べないので、tsc に比べさせる。
+// Gleam の外部関数と、その TypeScript の実装の型を比較するファイルを生成する。
+// Gleam は外部関数の型が実装と一致するかをチェックしないので、tsc でチェックする。
 import { stripTypeScriptTypes } from "node:module";
 import { posix } from "node:path";
 
@@ -22,8 +22,8 @@ export function findExternals(module: string, source: string): Found {
     const where = `${module}.${name}`;
     if (target !== "javascript") problems.push(`${where}: javascript のほかの外部関数は使わない`);
     else if (!/^\.\.?\/.*\.ts$/.test(path!)) problems.push(`${where}: 実装は、相対パスの .ts に置く（${path}）`);
-    // 公開していないものは型定義に出ないので、比べられない
-    else if (!isPublic) problems.push(`${where}: 型を比べるために pub にする（外に見せないなら @internal を付ける）`);
+    // 公開していないものは型定義に出力されないので、比較できない
+    else if (!isPublic) problems.push(`${where}: 型を比較するために pub にする（外に見せないなら @internal を付ける）`);
     else {
       const file = posix.join(posix.dirname(module), path!);
       externals.push({ module, kind: kind === "fn" ? "fn" : "type", name: name!, file, target: target_name! });
@@ -33,11 +33,11 @@ export function findExternals(module: string, source: string): Found {
   return { externals, problems };
 }
 
-// 型の確認をすり抜ける書き方を見つける。型として消える部分だけを見るので、文字列やコメントには当たらない
+// 型チェックを回避する書き方を見つける。型として消える部分だけを見るので、文字列やコメントには当たらない
 export function findEscapes(file: string, source: string): string[] {
   const problems: string[] = [];
   if (/@ts-(?:ignore|expect-error|nocheck)/.test(source))
-    problems.push(`${file}: @ts- で始まる指示で、型の確認を止めない`);
+    problems.push(`${file}: @ts- で始まる指示で、型チェックを無効にしない`);
   let left: string;
   try {
     left = stripTypeScriptTypes(source);
@@ -53,19 +53,19 @@ export function findEscapes(file: string, source: string): string[] {
   return problems;
 }
 
-// 型を付けていない外部の型は、any として出て、何とでも合ってしまう
+// 型を付けていない外部の型は、any として出力され、どの型とも一致してしまう
 export function findUntyped(module: string, declarations: string): string[] {
   return [...declarations.matchAll(/^(?:export |declare )*type (\w+)\$(?:<[^=]*>)? = any;/gm)].map(
     ([, name]) => `${module}.${name}: 外部の型には、@external で TypeScript の型を付ける`,
   );
 }
 
-const HEADER = `// tools/check が作る。直接は直さない
+const HEADER = `// tools/check が生成する。直接編集しない
 type Shape<F> = F extends (...args: infer P) => infer R ? [P, R] : never;
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : { gleam: A; typescript: B };
 `;
 
-// パッケージの build/ に置く、突き合わせのファイル
+// パッケージの build/ に置く、型を比較するファイル
 export function comparison(name: string, externals: External[]): string {
   const imports: string[] = [];
   const rows = externals.map(({ module, kind, name: item, file, target }, i) => {
