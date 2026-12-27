@@ -1,8 +1,8 @@
-// 手元でも CI でも、同じ形で呼べる検査。
+// ローカルの Git hook と CI が共通で使うチェック用スクリプト。
 //
-//   node tools/check/main.ts fast                    整形、ビルド、型、秘密情報
+//   node tools/check/main.ts fast                    フォーマット、ビルド、型、秘密情報
 //   node tools/check/main.ts full                    fast のすべてとテスト
-//   node tools/check/main.ts commits <先端> [<除く commit>...]   途中の commit に、秘密情報と大きすぎるファイルがないか
+//   node tools/check/main.ts commits <head> [<除外する commit>...]   途中の commit に、秘密情報と大きすぎるファイルがないか
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -15,7 +15,7 @@ const ROOT = join(import.meta.dirname, "../..");
 const PACKAGES = ["core", "client", "server"];
 const WITH_TYPESCRIPT = ["client", "server"];
 const FORMATTED = /\.(?:ts|json|css)$/;
-// 整形の道具より前からあるもの
+// prettier を導入する前からあるファイル
 const NOT_FORMATTED = /^tools\/check-files\//;
 
 // 失敗したときだけ、出力を返す
@@ -25,7 +25,7 @@ function run(command: string, args: string[], folder = "."): Promise<string[]> {
     const output: Buffer[] = [];
     child.stdout.on("data", (data: Buffer) => output.push(data));
     child.stderr.on("data", (data: Buffer) => output.push(data));
-    child.on("error", (error) => resolve([`${command} を動かせない（${error.message}）`]));
+    child.on("error", (error) => resolve([`${command} を実行できない（${error.message}）`]));
     child.on("close", (code) => {
       const text = Buffer.concat(output).toString("utf8").trimEnd();
       resolve(code === 0 ? [] : [`${folder}: ${command} ${args[0]} が失敗した（${code}）\n${text}`]);
@@ -37,7 +37,7 @@ const inPackages = async (names: string[], step: (name: string) => Promise<strin
   (await Promise.all(names.map(step))).flat();
 const inNode = (name: string) => join(ROOT, "node_modules/.bin", name);
 
-// 型定義と実装を比べるファイルを作り、数を数える。外部関数も TypeScript もなければ、tsc に渡すものがない
+// 型定義と実装の型を比較するファイルを生成する。外部関数も TypeScript もなければ、tsc の実行は要らない
 function compare(name: string, files: string[]): { problems: string[]; needsTsc: boolean } {
   const problems: string[] = [];
   const externals = files
@@ -51,7 +51,7 @@ function compare(name: string, files: string[]): { problems: string[]; needsTsc:
       const declarations = join(ROOT, name, "build/dev/javascript", name, `${module}.d.mts`);
       if (found.externals.length > 0 || WITH_TYPESCRIPT.includes(name)) {
         if (existsSync(declarations)) problems.push(...findUntyped(module, readFileSync(declarations, "utf8")));
-        else problems.push(`${path}: 型定義が作られていない`);
+        else problems.push(`${path}: 型定義が生成されていない`);
       }
       return found.externals;
     });
@@ -64,7 +64,7 @@ function compare(name: string, files: string[]): { problems: string[]; needsTsc:
     problems.push(...findEscapes(path, readFileSync(join(ROOT, path), "utf8")));
   }
   writeFileSync(join(ROOT, name, "build/boundary.ts"), comparison(name, externals));
-  console.log(`  ${name}: 外部関数と外部の型を ${externals.length} 個、突き合わせます`);
+  console.log(`  ${name}: 外部関数と外部の型 ${externals.length} 個を、実装の型と比較します`);
   return { problems, needsTsc: externals.length > 0 || implementations.length > 0 };
 }
 
@@ -90,9 +90,9 @@ function stepsOf(mode: string): Step[] {
   const files = workingFiles(ROOT);
   const tests = files.filter((path) => posix.basename(path).endsWith(".test.ts"));
   const fast: Step[] = [
-    { name: "秘密情報と大きさ", run: async () => checkWorkingFiles(ROOT, files) },
-    { name: "整形", run: () => checkFormat(files) },
-    { name: "ビルドと型", run: () => checkTypes(files) },
+    { name: "秘密情報とファイルサイズ", run: async () => checkWorkingFiles(ROOT, files) },
+    { name: "フォーマット", run: () => checkFormat(files) },
+    { name: "ビルドと型チェック", run: () => checkTypes(files) },
   ];
   if (mode === "fast") return fast;
   return [
@@ -107,7 +107,7 @@ async function runSteps(steps: Step[]): Promise<boolean> {
   for (const { name, run } of steps) {
     const start = performance.now();
     const problems = await run();
-    console.log(`${problems.length === 0 ? "合格" : "不合格"} ${name}（${Math.round(performance.now() - start)}ms）`);
+    console.log(`${problems.length === 0 ? "成功" : "失敗"} ${name}（${Math.round(performance.now() - start)}ms）`);
     for (const problem of problems) console.error(problem);
     isOk &&= problems.length === 0;
   }
@@ -122,5 +122,5 @@ if (mode === "commits" && tip) {
 } else if (mode === "fast" || mode === "full") {
   process.exitCode = (await runSteps(stepsOf(mode))) ? 0 : 1;
 } else {
-  throw new Error("fast、full、commits <先端> のどれかを指定する");
+  throw new Error("fast、full、commits <head> のどれかを指定する");
 }

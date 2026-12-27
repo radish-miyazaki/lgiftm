@@ -1,10 +1,10 @@
-# 公開から 7 日たっていない版を入れない（分）
+# 公開から 7 日（分で指定）たっていないバージョンはインストールしない
 minimumReleaseAge: 10080
-# 前の版より出どころの証明が弱くなった版を入れない
+# 以前のバージョンより公開元の証明（provenance など）が弱くなったバージョンはインストールしない
 trustPolicy: no-downgrade
-# 依存の中のスクリプトを動かさない
+# 依存パッケージのスクリプトを実行しない
 ignoreScripts: true
 saveExact: true
-# 決めた版と違う pnpm を取りに行かず、依存がずれていても勝手に入れない
+# pnpm のバージョンが指定と違うときや、node_modules が lockfile と一致しないときは、自動で直さずエラーにする
 pmOnFail: error
 verifyDepsBeforeRun: error

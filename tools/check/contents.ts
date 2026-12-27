@@ -10,13 +10,13 @@ const SECRET_FILES =
 const SECRETS: [string, RegExp][] = [
   ["秘密鍵", /-----BEGIN [A-Z ]*PRIVATE KEY/],
   ["GitHub の token", /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{40,})/],
-  ["AWS の鍵", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/],
-  ["Google の鍵", /\bAIza[\w-]{35}/],
+  ["AWS のアクセスキー", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/],
+  ["Google の API キー", /\bAIza[\w-]{35}/],
   ["npm の token", /\bnpm_[A-Za-z0-9]{36}/],
   ["Slack の token", /\bxox[abeoprs]-[\w-]{10,}/],
-  ["API の鍵", /\bsk[-_][\w-]{20,}/],
+  ["API キー", /\bsk[-_][\w-]{20,}/],
   ["Discord の Webhook", /discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]{20,}/],
-  ["署名つきの token", /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/],
+  ["JWT", /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/],
   ["パスワード入りの URL", /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@"'`$<{]+:[^\s/@"'`$<{]{6,}@/i],
 ];
 // 名前から秘密情報とわかるものに入れた、数字と英字の混ざった長い値
@@ -33,7 +33,7 @@ export function findSecret(text: string): { line: number; kind: string } | undef
 
 export function checkFile(path: string, size: number, read: () => Buffer): string[] {
   if (SECRET_FILES.test(basename(path))) return [`${path}: 秘密情報を入れるファイルは置かない`];
-  if (size > MAX_BYTES) return [`${path}: 大きすぎる（${size} バイト。上限は ${MAX_BYTES}）`];
+  if (size > MAX_BYTES) return [`${path}: ファイルサイズが大きすぎる（${size} バイト。上限は ${MAX_BYTES}）`];
   const secret = findSecret(read().toString("latin1"));
   return secret ? [`${path}:${secret.line}: ${secret.kind}が入っている`] : [];
 }
@@ -59,7 +59,7 @@ export function checkWorkingFiles(root: string, paths: string[]): string[] {
   });
 }
 
-// tip から届き、known から届かない commit で足した中身とメッセージ。後の commit で消したものも見る
+// tip から到達でき、known から到達できない commit で追加した内容とメッセージ。後の commit で削除したものもチェックする
 export function checkCommits(root: string, tip: string, known: string[]): string[] {
   const range = ["--end-of-options", tip, ...known.map((commit) => `^${commit}`)];
   const commits = git(root, ["rev-list", ...range])
@@ -83,7 +83,7 @@ export function checkCommits(root: string, tip: string, known: string[]): string
     const path = names.get(id!) ?? id!;
     problems.push(...checkFile(path, Number(size), () => git(root, ["cat-file", "blob", id!])));
   }
-  console.log(`${commits.length} 個の commit の中身を調べました`);
+  console.log(`${commits.length} 個の commit の内容をチェックしました`);
   return problems;
 }
 
