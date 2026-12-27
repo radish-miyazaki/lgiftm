@@ -1,8 +1,11 @@
 // Cloudflare にも、ほかの外部にも接続しない。
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { checkBuild } from "./build.ts";
 import { createCloudflare, type Run } from "./cf.ts";
 import { createConfirm } from "./confirm.ts";
 import { deploy, type Share } from "./deploy.ts";
@@ -279,4 +282,30 @@ test("staging だけの指定は、ほかの Worker ではデプロイの前に�
     assert.equal(status, 1);
     assert.match(stderr, /staging だけで使える/);
   }
+});
+
+async function build(mode: unknown, names: string[]) {
+  const output = await mkdtemp(join(tmpdir(), "build-"));
+  await writeFile(join(output, "config.json"), JSON.stringify({ buildContext: { mode } }));
+  for (const [index, name] of names.entries()) {
+    const directory = join(output, "workers", String(index));
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "worker.config.json"), JSON.stringify({ name }));
+  }
+  return output;
+}
+
+test("ビルドの mode と Worker の名前が、デプロイする Worker と合うときだけ進む", async () => {
+  await checkBuild(await build("staging", ["lgiftm-api-staging"]), "lgiftm-api-staging");
+  await checkBuild(await build("production", ["lgiftm-api"]), "lgiftm-api");
+
+  const check = async (mode: unknown, names: string[], worker = "lgiftm-api") =>
+    checkBuild(await build(mode, names), worker);
+  await assert.rejects(check("staging", ["lgiftm-api-staging"]), /--mode production でビルドしていない/);
+  await assert.rejects(check(undefined, ["lgiftm-api"]), /--mode production でビルドしていない/);
+  await assert.rejects(check("production", ["lgiftm-api-staging"]), /名前が lgiftm-api ではない/);
+  await assert.rejects(check("production", []), /1 つではない/);
+  await assert.rejects(check("production", ["lgiftm-api", "other"]), /1 つではない/);
+  await assert.rejects(check("production", ["other"], "other"), /デプロイできる Worker ではない/);
+  await assert.rejects(checkBuild(join(tmpdir(), "no-such-build"), "lgiftm-api"), /読み取れない/);
 });

@@ -5,13 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { createApi } from "../check-vulnerabilities/api.ts";
+import { checkBuild } from "./build.ts";
 import { createCloudflare, type Run } from "./cf.ts";
 import { createConfirm } from "./confirm.ts";
 import { deploy, type Options } from "./deploy.ts";
 import { deployFirst } from "./first.ts";
 
 const STAGING = "lgiftm-api-staging";
-const CF = join(import.meta.dirname, "../../node_modules/.bin/cf");
+const ROOT = join(import.meta.dirname, "../..");
+const CF = join(ROOT, "node_modules/.bin/cf");
 
 function read(name: string): string {
   const value = process.env[name];
@@ -68,6 +70,7 @@ try {
   const confirm = process.env["REHEARSE_FAILURE"] === "true" ? rehearse(normal, worker) : normal;
   const isFirst = process.env["FIRST_DEPLOY"] === "true";
   if (isFirst && worker !== STAGING) throw new Error("最初のデプロイの指定は、staging だけで使える");
+  await checkBuild(join(ROOT, ".cloudflare/output/v1"), worker);
   const run = createRun(await mkdtemp(join(tmpdir(), "deploy-")));
   const options: Omit<Options, "cloudflare"> = {
     commit,
