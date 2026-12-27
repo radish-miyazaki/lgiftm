@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    // テストは Node で実行する。Node と Workers で同じ名前の型があるので、型定義どうしの衝突は無視する
+    "types": ["node", "@cloudflare/workers-types"],
+    "skipLibCheck": true
+  },
+  "include": ["**/*.ts"]
+}

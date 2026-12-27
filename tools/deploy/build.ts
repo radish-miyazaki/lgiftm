@@ -1,0 +1,32 @@
+// cf build の結果が、デプロイしようとしている Worker のものかを確かめる。
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { parse } from "./cf.ts";
+
+// cf build --mode に渡す値と、そのときの Worker の名前
+const MODES = new Map([
+  ["lgiftm-api-staging", "staging"],
+  ["lgiftm-api", "production"],
+]);
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+async function readObject(path: string): Promise<Record<string, unknown>> {
+  const value = parse(await readFile(path, "utf8").catch(() => ""));
+  if (!isObject(value)) throw new Error("ビルドの結果を読み取れない");
+  return value;
+}
+
+export async function checkBuild(output: string, worker: string): Promise<void> {
+  const expected = MODES.get(worker);
+  if (!expected) throw new Error(`デプロイできる Worker ではない: ${worker}`);
+
+  const { buildContext } = await readObject(join(output, "config.json"));
+  const mode = isObject(buildContext) ? buildContext["mode"] : undefined;
+  if (mode !== expected) throw new Error(`--mode ${expected} でビルドしていない`);
+
+  const workers = await readdir(join(output, "workers")).catch(() => []);
+  if (workers.length !== 1) throw new Error("ビルドした Worker が 1 つではない");
+  const { name } = await readObject(join(output, "workers", workers[0]!, "worker.config.json"));
+  if (name !== worker) throw new Error(`ビルドした Worker の名前が ${worker} ではない`);
+}
