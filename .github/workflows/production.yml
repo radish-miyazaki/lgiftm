@@ -1,0 +1,66 @@
+name: 本番へのデプロイ
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # staging へのデプロイの結果を調べる
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: 同じ commit の staging へのデプロイが成功したかを確かめる
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/deploy/check-staging.ts
+
+  production:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # main だけで使え、オーナーが承認するまで始まらない
+    environment: production
+    permissions: {}
+    steps:
+      # 成功で終わると、本番にデプロイした記録が GitHub に残るので、失敗にする
+      - name: デプロイする
+        run: |
+          echo "::error::本番の Worker がないので、デプロイしない"
+          exit 1
+
+  notify:
+    needs: [check, production]
+    # 前の job が失敗しても、途中で止まっても知らせる
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: discord
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: Discord に送信する
+        env:
+          DEPLOY_RESULT: ${{ needs.production.result }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: node tools/notify/main.ts production
