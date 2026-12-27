@@ -1,6 +1,6 @@
 // ローカルの Git hook と CI が共通で使うチェック用スクリプト。
 //
-//   node tools/check/main.ts fast                    フォーマット、ビルド、型、秘密情報、実行時の依存、SQL
+//   node tools/check/main.ts fast                    フォーマット、ビルド、型、秘密情報、実行時の依存、SQL、mise のバージョン
 //   node tools/check/main.ts full                    fast のすべてとテスト
 //   node tools/check/main.ts commits <head> [<除外する commit>...]   途中の commit に、秘密情報と大きすぎるファイルがないか
 import { spawn } from "node:child_process";
@@ -10,6 +10,7 @@ import { comparison, findEscapes, findExternals, findUntyped } from "./boundary.
 import { checkCommits, checkWorkingFiles, workingFiles } from "./contents.ts";
 import { checkGleamPackages, checkImports, checkNpmPackages } from "./dependencies.ts";
 import { checkMigrations } from "./migrations.ts";
+import { checkMise } from "./mise.ts";
 
 type Step = { name: string; run: () => Promise<string[]> };
 
@@ -110,6 +111,11 @@ async function checkDependencies(files: string[]): Promise<string[]> {
   ];
 }
 
+function checkWorkflows(files: string[]): string[] {
+  const workflows = files.filter((path) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path));
+  return checkMise(workflows.map((path) => ({ path, text: readFileSync(join(ROOT, path), "utf8") })));
+}
+
 function stepsOf(mode: string): Step[] {
   const files = workingFiles(ROOT);
   const tests = files.filter((path) => posix.basename(path).endsWith(".test.ts"));
@@ -118,6 +124,7 @@ function stepsOf(mode: string): Step[] {
     { name: "フォーマット", run: () => checkFormat(files) },
     { name: "実行時の依存", run: () => checkDependencies(files) },
     { name: "SQL のファイル", run: async () => checkMigrations(files) },
+    { name: "mise のバージョン", run: async () => checkWorkflows(files) },
     { name: "ビルドと型チェック", run: () => checkTypes(files) },
   ];
   if (mode === "fast") return fast;

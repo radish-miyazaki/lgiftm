@@ -16,5 +16,5 @@
     "erasableSyntaxOnly": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["tools/**/*.ts"]
+  "include": ["tools/**/*.ts", "vite.config.ts"]
 }
