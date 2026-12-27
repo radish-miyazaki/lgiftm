@@ -63,10 +63,3 @@ jobs:
         run: node tools/check/main.ts commits HEAD^2 HEAD^1
       - name: フォーマット、ビルド、型、テストをチェックする
         run: node tools/check/main.ts full
-      # 確認用。件数を macOS と比べたら消す
-      - name: テストの件数を表示する
-        run: |
-          for package in core client server; do
-            (cd "$package" && gleam test)
-          done
-          git ls-files -z '*.test.ts' | xargs -0 node --test | grep '^ℹ'
