@@ -1,0 +1,36 @@
+name: ファイルの検査
+
+on:
+  pull_request:
+    # edited は、送り先の branch を変えたとき
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # HEAD は、送り先（HEAD^1）と PR の先端（HEAD^2）を合わせた commit になる
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      # 検査は、送り先にあるものを使う。PR での変更は、merge した後から効く
+      - name: 置いてよいファイルだけかを調べる
+        shell: bash
+        run: |
+          check=tools/check-files
+          if git cat-file -e "HEAD^1:$check/main.ts" 2>/dev/null; then
+            git archive HEAD^1 "$check" | tar -x -C "$RUNNER_TEMP"
+            check="$RUNNER_TEMP/$check"
+          fi
+          node "$check/main.ts" HEAD^1 HEAD^2
+      - name: 検査を試験する
+        run: node --test tools/check-files/main.test.ts
