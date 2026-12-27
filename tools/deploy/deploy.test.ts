@@ -9,7 +9,6 @@ import { checkBuild } from "./build.ts";
 import { createCloudflare, type Run } from "./cf.ts";
 import { createConfirm } from "./confirm.ts";
 import { deploy, type Share } from "./deploy.ts";
-import { deployFirst } from "./first.ts";
 
 const OLD = "11111111-1111-4111-8111-111111111111";
 const NEW = "33333333-3333-4333-8333-333333333333";
@@ -237,51 +236,16 @@ test("200 でも、違うバージョンか commit なら失敗にし、URL は�
   }
 });
 
-async function first(versions: unknown, { uploaded = `{"type":"deploy","version_id":"${NEW}"}`, code = 0 } = {}) {
-  const calls: string[] = [];
-  const result = await deployFirst(
-    "worker",
-    async (args) => {
-      calls.push(args.join(" "));
-      return args[0] === "deploy"
-        ? { code, stdout: "", stderr: "", uploaded }
-        : { code: 0, stdout: JSON.stringify(versions), stderr: "", uploaded: "" };
+test("戻す練習の指定は、ほかの Worker ではデプロイの前に失敗する", () => {
+  const { status, stderr } = spawnSync(process.execPath, [join(import.meta.dirname, "main.ts")], {
+    env: {
+      ...{ PATH: "/usr/bin", WORKER: "lgiftm-api", WORKER_ORIGIN: "https://example.com", REHEARSE_FAILURE: "true" },
+      ...{ GITHUB_REPOSITORY: "o/r", GITHUB_SHA: COMMIT, CLOUDFLARE_API_TOKEN: "x", CLOUDFLARE_ACCOUNT_ID: "x" },
     },
-    { commit: COMMIT, isLatest: async () => true, log: () => {}, confirm: async ({ id }) => assert.equal(id, NEW) },
-  ).catch((error: unknown) => String(error));
-  return { result, isForced: calls.some((call) => call.includes("--force")) };
-}
-
-test("最初のデプロイは、tag の付いたバージョンがないときだけ行う", async () => {
-  const untagged = { id: OLD, annotations: { "workers/triggered_by": "upload" } };
-  assert.deepEqual(await first([untagged, { id: OLD }]), { result: "deployed", isForced: true });
-  const tagged = await first([untagged, { id: NEW, annotations: { "workers/tag": COMMIT } }]);
-  assert.match(tagged.result, /デプロイしたことがある/);
-  assert.equal(tagged.isForced, false);
-});
-
-test("バージョンを全部は読み取れないときと、結果が分からないときは、最初のデプロイを失敗にする", async () => {
-  for (const versions of [undefined, [], {}, [null], Array.from({ length: 100 }, () => ({ id: OLD }))]) {
-    const { result, isForced } = await first(versions);
-    assert.match(result, /一覧を読み取れない/);
-    assert.equal(isForced, false);
-  }
-  assert.match((await first([{ id: OLD }], { code: 1 })).result, /最初のデプロイに失敗した/);
-  assert.match((await first([{ id: OLD }], { uploaded: "" })).result, /ID がない/);
-});
-
-test("staging だけの指定は、ほかの Worker ではデプロイの前に失敗する", () => {
-  for (const name of ["REHEARSE_FAILURE", "FIRST_DEPLOY"]) {
-    const { status, stderr } = spawnSync(process.execPath, [join(import.meta.dirname, "main.ts")], {
-      env: {
-        ...{ PATH: "/usr/bin", WORKER: "lgiftm-api", WORKER_ORIGIN: "https://example.com", [name]: "true" },
-        ...{ GITHUB_REPOSITORY: "o/r", GITHUB_SHA: COMMIT, CLOUDFLARE_API_TOKEN: "x", CLOUDFLARE_ACCOUNT_ID: "x" },
-      },
-      encoding: "utf8",
-    });
-    assert.equal(status, 1);
-    assert.match(stderr, /staging だけで使える/);
-  }
+    encoding: "utf8",
+  });
+  assert.equal(status, 1);
+  assert.match(stderr, /staging だけで使える/);
 });
 
 async function build(mode: unknown, names: string[]) {

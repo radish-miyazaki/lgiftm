@@ -23,9 +23,9 @@ function readId(value: unknown): string {
 }
 
 // cf がファイルに書いた結果から、バージョンの ID を読み取る
-export function readUploaded(uploaded: string, type: "deploy" | "version-upload"): string {
+function readUploaded(uploaded: string): string {
   const entries = uploaded.split("\n").map(parse).filter(isObject);
-  return readId(entries.find((entry) => entry["type"] === type)?.["version_id"]);
+  return readId(entries.find((entry) => entry["type"] === "version-upload")?.["version_id"]);
 }
 
 // 失敗の原因のうち、HTTP の番号と Cloudflare のエラーの番号だけを取り出す
@@ -64,7 +64,7 @@ export function createCloudflare(worker: string, run: Run): Cloudflare {
         ...["workers", "versions", "create", "--prebuilt"],
         ...["--worker", worker, "--tag", commit],
       ]);
-      return readUploaded(uploaded, "version-upload");
+      return readUploaded(uploaded);
     },
     async place(shares) {
       // 合計が 100% かどうかは、cf の dry-run では分からない
