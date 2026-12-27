@@ -74,6 +74,11 @@ test("workflow の Actions、Node、mise を読む", () => {
   assert.deepEqual(found.unread, []);
 });
 
+test("同じリポジトリの workflow の呼び出しは、バージョンがなくてよい", () => {
+  const found = workflow("    uses: ./.github/workflows/check.yml");
+  assert.deepEqual(found, { targets: [], unread: [] });
+});
+
 test("バージョンがわからない Actions と mise を知らせる", () => {
   for (const line of [
     `- uses: actions/checkout@${SHA}`,
@@ -81,6 +86,10 @@ test("バージョンがわからない Actions と mise を知らせる", () =>
     "- uses: actions/checkout@v7.0.1",
     `- { uses: actions/checkout@${SHA} }`,
     `- "uses": actions/checkout@${SHA} # v7.0.1`,
+    // 中の Actions を読まないので、認めない
+    "- uses: ./.github/actions/install",
+    "uses: ./.github/workflows/../actions/a.yml",
+    "uses: other/repository/.github/workflows/check.yml@main",
     "node-version: 26",
     "curl https://github.com/jdx/mise/releases/latest",
   ]) {
