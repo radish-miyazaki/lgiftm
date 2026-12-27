@@ -1,0 +1,65 @@
+name: チェック
+
+on:
+  pull_request:
+    # edited は、base branch を変えたとき
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# 同じ PR に push されたら、前の実行を止める。main では止めない
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # PR では、HEAD は base branch（HEAD^1）と PR の HEAD（HEAD^2）の merge commit になる
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: mise をインストールする
+        env:
+          VERSION: 2026.12.17
+          SHA256: 0457af21d7007896544bdeab37fba8edd605e55a5937a50a8ddcb9dabc56f779
+        run: |
+          cd "$RUNNER_TEMP"
+          file="mise-v$VERSION-linux-x64.tar.xz"
+          curl --fail --silent --show-error --location --retry 3 --output "$file" \
+            "https://github.com/jdx/mise/releases/download/v$VERSION/$file"
+          echo "$SHA256  $file" | sha256sum --check
+          tar -xJf "$file"
+          echo "$RUNNER_TEMP/mise/bin" >> "$GITHUB_PATH"
+      - name: Node、pnpm、Erlang、Gleam をインストールする
+        env:
+          # mise が GitHub の API で配布ファイルの attestation を確認するときに使う
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise install --locked
+          mise bin-paths >> "$GITHUB_PATH"
+      - name: 依存パッケージをインストールする
+        run: |
+          pnpm install --frozen-lockfile
+          for package in core client server; do
+            (cd "$package" && gleam deps download)
+          done
+      - name: manifest.toml が最新かをチェックする
+        run: |
+          manifests=(core/manifest.toml client/manifest.toml server/manifest.toml)
+          git ls-files --error-unmatch "${manifests[@]}"
+          git diff --exit-code -- "${manifests[@]}"
+      - name: 途中の commit をチェックする
+        if: github.event_name == 'pull_request'
+        run: node tools/check/main.ts commits HEAD^2 HEAD^1
+      - name: フォーマット、ビルド、型、テストをチェックする
+        run: node tools/check/main.ts full
