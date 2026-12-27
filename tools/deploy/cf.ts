@@ -1,0 +1,80 @@
+// cf を呼んで、Worker のバージョンとデプロイを操作する。cf の表示には account ID などが含まれるので、そのまま出力しない。
+import type { Cloudflare } from "./deploy.ts";
+
+export type Result = { code: number | null; stdout: string; stderr: string };
+// uploaded は、アップロードの結果として cf がファイルに書いた内容
+export type Run = (args: string[]) => Promise<Result & { uploaded: string }>;
+
+const VERSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+export function parse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function readId(value: unknown): string {
+  if (typeof value !== "string" || !VERSION_ID.test(value)) throw new Error("cf の応答に、バージョンの ID がない");
+  return value;
+}
+
+// cf がファイルに書いた結果から、バージョンの ID を読み取る
+export function readUploaded(uploaded: string, type: "deploy" | "version-upload"): string {
+  const entries = uploaded.split("\n").map(parse).filter(isObject);
+  return readId(entries.find((entry) => entry["type"] === type)?.["version_id"]);
+}
+
+// 失敗の原因のうち、HTTP の番号と Cloudflare のエラーの番号だけを取り出す
+function describeFailure(stderr: string): string {
+  for (const line of stderr.split("\n").reverse()) {
+    const parsed = parse(line);
+    const error = isObject(parsed) ? parsed["error"] : undefined;
+    if (!isObject(error)) continue;
+    const errors = Array.isArray(error["errors"]) ? error["errors"].filter(isObject) : [];
+    const numbers = [error["status"], ...errors.map((item) => item["code"])].filter((n) => typeof n === "number");
+    return numbers.length > 0 ? numbers.join("、") : "番号なし";
+  }
+  return "番号なし";
+}
+
+export function createCloudflare(worker: string, run: Run): Cloudflare {
+  async function call(name: string, args: string[]) {
+    const result = await run(args);
+    if (result.code !== 0) throw new Error(`${name}に失敗した（${describeFailure(result.stderr)}）`);
+    return result;
+  }
+  return {
+    async current() {
+      const { stdout } = await call("デプロイの取得", ["workers", "deployments", "list", "--worker", worker]);
+      const parsed = parse(stdout);
+      const deployments = isObject(parsed) ? parsed["deployments"] : undefined;
+      // 先頭が、いまのデプロイ
+      const latest: unknown = Array.isArray(deployments) ? deployments[0] : undefined;
+      const versions = isObject(latest) && Array.isArray(latest["versions"]) ? latest["versions"].filter(isObject) : [];
+      const full = versions.find((version) => version["percentage"] === 100);
+      if (!full) throw new Error("100% でデプロイしているバージョンがない");
+      return readId(full["version_id"]);
+    },
+    async upload(commit) {
+      const { uploaded } = await call("アップロード", [
+        ...["workers", "versions", "create", "--prebuilt"],
+        ...["--worker", worker, "--tag", commit],
+      ]);
+      return readUploaded(uploaded, "version-upload");
+    },
+    async place(shares) {
+      // 合計が 100% かどうかは、cf の dry-run では分からない
+      if (shares.reduce((sum, { percentage }) => sum + percentage, 0) !== 100)
+        throw new Error("割合の合計が 100% ではない");
+      const versions = shares.map(({ id, percentage }) => ({ version_id: id, percentage }));
+      await call("デプロイ", [
+        ...["workers", "deployments", "create", "--worker", worker],
+        ...["--strategy", "percentage", "--versions", JSON.stringify(versions)],
+      ]);
+    },
+  };
+}
