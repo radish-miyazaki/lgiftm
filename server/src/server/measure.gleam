@@ -7,7 +7,7 @@ import server/image
 
 pub type Action {
   Store(id: ImageId)
-  /// 保存の処理の一部か、別の書き方だけを動かす
+  /// 名前で選んだ種類の処理を動かす
   Try(name: String, id: ImageId)
   Delete(key: String)
   Serve
