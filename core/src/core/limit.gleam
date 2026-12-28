@@ -14,3 +14,11 @@ pub fn check_gif_size(bytes: Int) -> Result(Nil, GifSizeError) {
     _ -> Ok(Nil)
   }
 }
+
+/// GIF の幅と高さの下限（px）
+pub const min_gif_side = 16
+
+/// GIF の幅と高さの上限（px）
+pub const max_gif_side = 640
+
+pub const max_gif_frames = 300
