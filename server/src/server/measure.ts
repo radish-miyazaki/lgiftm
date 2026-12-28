@@ -1,10 +1,10 @@
 // GIF の保存と配信にかかる CPU 時間を測る入口。測り終えたら消す
 import { Result$isOk } from "../gleam.mjs";
-import { serveImage, storeGif } from "./image_storage.ts";
+import { type Bucket, serveImage, storeGif } from "./image_storage.ts";
 import { handle, route } from "./measure.mjs";
-import { type TrialBucket, trials } from "./measure_trials.ts";
+import { type Parts, type TrialBucket, trials } from "./measure_trials.ts";
 
-type MeasureBucket = TrialBucket & { delete(key: string): Promise<void> };
+type MeasureBucket = Bucket & TrialBucket & { delete(key: string): Promise<void> };
 
 const empty = (status: number) => new Response(null, { status, headers: { "cache-control": "no-store" } });
 
@@ -15,11 +15,12 @@ async function hasKey(request: Request, sha256: string): Promise<boolean> {
   return new Uint8Array(digest).toHex() === sha256;
 }
 
-// ヘッダーの合言葉の SHA-256 が合わなければ、bucket に触らない
+// ヘッダーの合言葉の SHA-256 が合わなければ、bucket に触らず、自分も呼ばない
 export async function measure(
   request: Request,
   path: string,
   bucket: MeasureBucket | undefined,
+  parts: Parts,
   sha256: string,
 ): Promise<Response> {
   if (!bucket || !(await hasKey(request, sha256))) return empty(404);
@@ -30,7 +31,7 @@ export async function measure(
       async (name, id) => {
         const run = trials.get(name);
         if (!run) return empty(404);
-        return empty((await run({ request, bucket, id })) ? 204 : 400);
+        return empty((await run({ request, bucket, parts, id })) ? 204 : 400);
       },
       async (key) => {
         await bucket.delete(key);
