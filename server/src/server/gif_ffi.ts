@@ -1,13 +1,5 @@
 // GIF のブロックの並びを、範囲ごとに、前の範囲の続きから 1 回だけ読む。画像データは飛ばす。
-import {
-  type BitArray,
-  BitArray$BitArray$data,
-  List$Empty,
-  List$NonEmpty,
-  type Result,
-  Result$Error,
-  Result$Ok,
-} from "../gleam.mjs";
+import { type BitArray, BitArray$BitArray$data, List$Empty, List$NonEmpty } from "../gleam.mjs";
 import {
   type Frame$,
   Frame$Frame,
@@ -24,8 +16,9 @@ import {
   Progress$Progress$is_in_image,
   Progress$Progress$offset,
   Progress$Progress$width,
-  type Section$,
-  Section$Section,
+  type Reading$,
+  Reading$Invalid,
+  Reading$Section,
 } from "./gif.mjs";
 
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -45,12 +38,7 @@ const MAX_FRAME_HEAD = 8 + 10 + 768 + 1 + 1;
 // カラーテーブルの長さ（バイト）。フラグの最上位ビットが 0 なら、テーブルはない
 const colorTableLength = (flags: number) => (flags & 0x80 ? 3 * (2 << (flags & 7)) : 0);
 
-export function read(
-  input: BitArray,
-  progress: Progress$,
-  fileSize: number,
-  maxFrames: number,
-): Result<Section$, GifError$> {
+export function read(input: BitArray, progress: Progress$, fileSize: number, maxFrames: number): Reading$ {
   const view = BitArray$BitArray$data(input);
   const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
   const { length } = bytes;
@@ -65,13 +53,13 @@ export function read(
   // 範囲の中での位置
   let at = 0;
 
-  const fail = (error: GifError$) => Result$Error<Section$, GifError$>(error);
+  const fail = (error: GifError$) => Reading$Invalid(error);
   // at の手前までを確かめ終えた範囲として返す
-  function complete(): Result<Section$, GifError$> {
+  function complete(): Reading$ {
     if (at === 0) throw new Error("範囲が短く、先に進めない");
     const next = Progress$Progress(base + at, width, height, frameCount, isInImage);
     const list = frames.reduceRight((tail, frame) => List$NonEmpty(frame, tail), List$Empty<Frame$>());
-    return Result$Ok(Section$Section(next, list));
+    return Reading$Section(next, list);
   }
 
   // start から expected のとおりに並んでいなければ、その理由を返す
