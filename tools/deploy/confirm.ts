@@ -2,12 +2,11 @@
 import type { Worker } from "./build.ts";
 import type { Options as DeployOptions } from "./deploy.ts";
 
-// 確かめる要求の送り先と、付ける合言葉を選ぶ。WORKER_ORIGIN は、API だけで使う
+// 確かめる要求の送り先と、付ける合言葉を選ぶ
 export function chooseTarget(
-  { kind, mode, host }: Pick<Worker, "kind" | "mode" | "host">,
-  env: { WORKER_ORIGIN?: string | undefined; STAGING_KEY?: string | undefined },
+  { mode, host }: Pick<Worker, "mode" | "host">,
+  env: { STAGING_KEY?: string | undefined },
 ): Pick<Options, "origin" | "key"> {
-  if (kind === "api" && env.WORKER_ORIGIN) return { origin: env.WORKER_ORIGIN, key: undefined };
   const origin = `https://${host}`;
   if (mode === "production") return { origin, key: undefined };
   if (!env.STAGING_KEY) throw new Error("環境変数 STAGING_KEY がない");
@@ -15,7 +14,6 @@ export function chooseTarget(
 }
 
 export type Options = {
-  // 公開したくないので、エラーに含めない
   origin: string;
   worker: Pick<Worker, "name" | "kind">;
   // staging を確かめる要求に付ける合言葉
