@@ -25,7 +25,7 @@ jobs:
   staging:
     needs: check
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     # main だけで使える
     environment: staging
     permissions:
@@ -82,8 +82,8 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           REHEARSE_FAILURE: ${{ inputs.mode == '戻す練習' }}
+          STAGING_KEY: ${{ secrets.STAGING_KEY }}
           WORKER: lgiftm-api-staging
-          WORKER_ORIGIN: ${{ secrets.WORKER_ORIGIN }}
         run: node tools/deploy/main.ts
 
   notify:
