@@ -1,4 +1,4 @@
-import { cloudflare } from "@cloudflare/vite-plugin";
+import { cloudflare, type PluginConfig } from "@cloudflare/vite-plugin";
 import { defineConfig, type Plugin } from "vite";
 
 const CONTENT_SECURITY_POLICY = [
@@ -26,8 +26,29 @@ const writeHeaders: Plugin = {
   },
 };
 
-export default defineConfig({
+// 画像のホスト名で動く Worker。画面と API の Worker の設定は、cloudflare.config.ts にある
+const imageWorker: PluginConfig["auxiliaryWorkers"] = [
+  {
+    config: ({ entryWorkerConfig }) => ({
+      name: "lgiftm-img-staging",
+      entrypoint: "./server/build/dev/javascript/server/server/image_worker.ts",
+      compatibilityDate: entryWorkerConfig.compatibilityDate,
+      workersDev: false,
+      previewUrls: false,
+      env: { VERSION: { type: "version-metadata" }, IMAGES: { type: "r2", name: "lgiftm-images-staging" } },
+    }),
+  },
+];
+
+export default defineConfig(({ mode }) => ({
   build: { sourcemap: true },
-  // 型は @cloudflare/workers-types を使う。生成にはローカルのポートが必要になる
-  plugins: [cloudflare({ types: { generate: false } }), writeHeaders],
-});
+  plugins: [
+    cloudflare({
+      // 型は @cloudflare/workers-types を使う。生成にはローカルのポートが必要になる
+      types: { generate: false },
+      // 本番の bucket はまだないので、staging だけでビルドする
+      auxiliaryWorkers: mode === "production" ? [] : imageWorker,
+    }),
+    writeHeaders,
+  ],
+}));

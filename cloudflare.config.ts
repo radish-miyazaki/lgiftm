@@ -5,8 +5,8 @@ export default defineConfig(({ mode }) => ({
     name: mode === "production" ? "lgiftm-api" : "lgiftm-api-staging",
     entrypoint: "./server/build/dev/javascript/server/server/worker.ts",
     compatibilityDate: "2026-12-16",
-    // workers.dev の URL は、staging だけで使う
-    workersDev: mode !== "production",
+    // 割り当てたホスト名だけで応答する
+    workersDev: false,
     previewUrls: false,
     // Worker を呼ぶのは /api/ の下だけ。ほかの GET には、ファイルがなくても、Worker を呼ばずに index.html を返す
     assets: { runWorkerFirst: ["/api/*"], notFoundHandling: "single-page-application" },
