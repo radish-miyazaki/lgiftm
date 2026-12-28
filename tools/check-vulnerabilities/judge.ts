@@ -55,8 +55,8 @@ export function isAffected(version: string, patched: string[]): boolean | undefi
 const DAY = 86_400_000;
 const MAX_DAYS = 30;
 
-// 期限が切れた除外は無効になる。脆弱性が残っていれば失敗し、直っていれば失敗しない。
-// 期限切れや不要な除外をすべて失敗にすると、除外の変更は単独の PR なので、直す PR も消す PR も失敗する
+// 除外の変更は単独の PR にするので、期限切れや不要な除外をすべて失敗にすると、直す PR も消す PR も通らない。
+// そこで、期限が切れた除外は無効にするだけにする。脆弱性が残っていれば失敗し、直っていれば失敗しない
 export function readExclusions(exclusions: Exclusion[], today: Date): { ids: string[]; problems: string[] } {
   const ids: string[] = [];
   const problems: string[] = [];
