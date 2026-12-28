@@ -1,9 +1,9 @@
-// image_records.test.ts を、SQLite の代わりに Miniflare の D1 で動かす。
+// データベースを使うテストを、SQLite の代わりに Miniflare の D1 で動かす。
 import { after } from "node:test";
 import { Miniflare } from "miniflare";
 import { backend } from "../server/backend.ts";
 
-const names = Array.from({ length: 50 }, (_, index) => `DB${index}`);
+const names = Array.from({ length: 70 }, (_, index) => `DB${index}`);
 const miniflare = new Miniflare({
   workers: [
     {
@@ -26,3 +26,4 @@ backend.connect = async () => {
 };
 
 await import("../server/image_records.test.ts");
+await import("../server/session.test.ts");
