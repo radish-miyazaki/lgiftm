@@ -17,13 +17,15 @@ const wait = async () => {};
 
 // デプロイの状態を持つ偽の Cloudflare で実行する。fails には、失敗させる操作の番号（1 から）を渡す
 async function run(
-  { place = [], confirm = [], latest = true, upload = true, applied = false } = {} as {
+  { place = [], confirm = [], latest = true, upload = true, applied = false, migration = "" } = {} as {
     place?: number[];
     confirm?: number[];
     latest?: boolean;
     upload?: boolean;
     // 失敗したデプロイの命令も、反映される
     applied?: boolean;
+    // D1 に適用していない migration があるとき。「失敗」は例外を投げ、「何もしない」は適用せずに終わる
+    migration?: "" | "適用済み" | "成功" | "失敗" | "何もしない";
   },
 ) {
   let shares: Share[] = [{ id: OLD, percentage: 100 }];
@@ -31,10 +33,22 @@ async function run(
   const logs: string[] = [];
   let placed = 0;
   let confirmed = 0;
+  let pending = migration === "適用済み" ? [] : ["0001_a.sql"];
   const outcome = await deploy({
     commit: COMMIT,
+    database: migration ? "database" : undefined,
     cloudflare: {
       current: async () => OLD,
+      async bookmark(database) {
+        calls.push(`bookmark ${database}`);
+        return "0-1";
+      },
+      pending: async () => pending,
+      async migrate(database) {
+        calls.push(`migrate ${database}`);
+        if (migration === "失敗") throw new Error("適用の失敗");
+        if (migration === "成功") pending = [];
+      },
       async upload() {
         calls.push("upload");
         if (!upload) throw new Error("アップロードの失敗");
@@ -68,8 +82,30 @@ test("0% で確かめてから 100% にする", async () => {
   assert.equal(full, NEW);
 });
 
+test("D1 の復元地点を記録し、migration を適用してからアップロードする", async () => {
+  const { outcome, calls, logs } = await run({ migration: "成功" });
+  assert.equal(outcome, "deployed");
+  assert.deepEqual(calls.slice(0, 3), ["bookmark database", "migrate database", "upload"]);
+  assert.deepEqual(logs.slice(1, 3), ["D1 の復元地点: 0-1", "適用する migration: 0001_a.sql"]);
+
+  const applied = await run({ migration: "適用済み" });
+  assert.deepEqual(applied.calls.slice(0, 2), ["bookmark database", "upload"]);
+});
+
+test("migration を適用できなければ、アップロードしない", async () => {
+  for (const [migration, expected] of [
+    ["失敗", /適用の失敗/],
+    ["何もしない", /残っている/],
+  ] as const) {
+    const { outcome, calls, full } = await run({ migration });
+    assert.match(outcome, expected);
+    assert.deepEqual(calls, ["bookmark database", "migrate database"]);
+    assert.equal(full, OLD);
+  }
+});
+
 test("main に新しい commit があれば、何もしない", async () => {
-  const { outcome, calls } = await run({ latest: false });
+  const { outcome, calls } = await run({ latest: false, migration: "成功" });
   assert.equal(outcome, "outdated");
   assert.deepEqual(calls, []);
 });
@@ -148,6 +184,29 @@ test("アップロードしたバージョンの ID を、cf が書いたファ�
   for (const uploaded of ["", "{", entry(null), entry("33333333"), entry(`${NEW}x`)]) {
     await assert.rejects(fake({ uploaded }).cloudflare.upload(COMMIT), /ID がない/);
   }
+});
+
+test("D1 の復元地点と、適用していない migration を読み取る", async () => {
+  const { calls, cloudflare } = fake({ stdout: JSON.stringify({ bookmark: "0000000a-0000000b-00004c6d-8e61" }) });
+  assert.equal(await cloudflare.bookmark(OLD), "0000000a-0000000b-00004c6d-8e61");
+  await cloudflare.migrate(OLD);
+  const directory = join(import.meta.dirname, "../../server/migrations");
+  assert.deepEqual(calls, [
+    ["d1", "time-travel", "get-bookmark", OLD],
+    ["d1", "migrations", "apply", OLD, "--dir", directory],
+  ]);
+  for (const value of [{}, { bookmark: "" }, { bookmark: "a b" }, [], undefined]) {
+    await assert.rejects(fake({ stdout: JSON.stringify(value) ?? "" }).cloudflare.bookmark(OLD), /復元地点がない/);
+  }
+
+  const pending = fake({ stdout: "[]" });
+  await pending.cloudflare.pending(OLD);
+  assert.deepEqual(pending.calls, [["d1", "migrations", "list", OLD, "--dir", directory]]);
+  const list = (value: unknown) => fake({ stdout: JSON.stringify(value) ?? "" }).cloudflare.pending(OLD);
+  assert.deepEqual(await list([{ Name: "0001_a.sql" }, { Name: "0002_b.sql" }]), ["0001_a.sql", "0002_b.sql"]);
+  assert.deepEqual(await list([]), []);
+  await assert.rejects(list(undefined), /一覧がない/);
+  await assert.rejects(list([{ name: "0001_a.sql" }]), /名前がない/);
 });
 
 test("割合を JSON で渡し、合計が 100% でなければデプロイしない", async () => {
@@ -277,7 +336,10 @@ test("ビルドの mode と Worker の名前が、デプロイする Worker と�
 test("必須の項目がない binding と、一覧にない種類の binding を断る", async () => {
   const check = async (env: unknown) => checkBuild(await build("production", ["lgiftm-api"], env), "lgiftm-api");
   const VERSION = { type: "version-metadata" };
-  await check({ VERSION, DB: { type: "d1", id: OLD }, IMAGES: { type: "r2", name: "images" } });
+  const DB = { type: "d1", id: OLD };
+  assert.equal(await check({ VERSION, DB, IMAGES: { type: "r2", name: "images" } }), OLD);
+  assert.equal(await check({ VERSION }), undefined);
+  await assert.rejects(check({ DB, OTHER: { type: "d1", id: NEW } }), /2 つ以上ある/);
 
   await assert.rejects(check({ VERSION, DB: { type: "d1", name: "database" } }), /id がない: DB/);
   await assert.rejects(check({ VERSION, DB: { type: "d1", id: "" } }), /id がない: DB/);

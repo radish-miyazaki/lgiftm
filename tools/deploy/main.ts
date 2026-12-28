@@ -67,10 +67,11 @@ try {
   const api = createApi({ fetch, token: process.env["GITHUB_TOKEN"], wait: setTimeout });
   const normal = createConfirm({ origin: read("WORKER_ORIGIN"), worker, fetch, wait: setTimeout });
   const confirm = process.env["REHEARSE_FAILURE"] === "true" ? rehearse(normal, worker) : normal;
-  await checkBuild(join(ROOT, ".cloudflare/output/v1"), worker);
+  const database = await checkBuild(join(ROOT, ".cloudflare/output/v1"), worker);
   const run = createRun(await mkdtemp(join(tmpdir(), "deploy-")));
   const outcome = await deploy({
     commit,
+    database,
     cloudflare: createCloudflare(worker, run),
     confirm,
     async isLatest() {
