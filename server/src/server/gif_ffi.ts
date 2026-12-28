@@ -1,5 +1,13 @@
 // GIF のブロックの並びを、先頭から 1 回だけ読む。画像データは飛ばす。
-import { type BitArray, BitArray$BitArray$data, type Result, Result$Error, Result$Ok, toList } from "../gleam.mjs";
+import {
+  type BitArray,
+  BitArray$BitArray$data,
+  List$Empty,
+  List$NonEmpty,
+  type Result,
+  Result$Error,
+  Result$Ok,
+} from "../gleam.mjs";
 import {
   type Frame$,
   Frame$Frame,
@@ -82,5 +90,6 @@ export function read(input: BitArray, maxFrames: number): Result<Structure$, Gif
     offset += 1;
   }
   if (offset + 1 < length) return fail(GifError$TrailingData());
-  return Result$Ok(Structure$Structure(width, height, toList(frames)));
+  const list = frames.reduceRight((tail, frame) => List$NonEmpty(frame, tail), List$Empty<Frame$>());
+  return Result$Ok(Structure$Structure(width, height, list));
 }
