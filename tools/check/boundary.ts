@@ -60,9 +60,10 @@ export function findUntyped(module: string, declarations: string): string[] {
   );
 }
 
+// 外部関数がなくても、使っていない型として失敗しないように、型も公開する
 const HEADER = `// tools/check が生成する。直接編集しない
-type Shape<F> = F extends (...args: infer P) => infer R ? [P, R] : never;
-type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : { gleam: A; typescript: B };
+export type Shape<F> = F extends (...args: infer P) => infer R ? [P, R] : never;
+export type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : { gleam: A; typescript: B };
 `;
 
 // パッケージの build/ に置く、型を比較するファイル

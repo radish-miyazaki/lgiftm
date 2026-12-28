@@ -81,6 +81,26 @@ test("外部関数の数だけ、型を比較する行を生成する", () => {
   assert.match(text, /from "\.\.\/src\/client\/a_ffi\.ts"/);
 });
 
+test("外部関数がなくても、外部の型だけでも、tsc が成功する", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "check-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  const { externals } = findExternals("app/a", external("pub type Handle"));
+  write("package.json", '{ "type": "module" }');
+  write("build/dev/javascript/app/app/a.d.mts", "export type Handle$ = number;\n");
+  write("src/app/a_ffi.ts", "export type run = number;\n");
+  write("build/none.ts", comparison("app", []));
+  write("build/type_only.ts", comparison("app", externals));
+  const tsc = join(import.meta.dirname, "../../node_modules/.bin/tsc");
+  const flags = ["--noEmit", "--strict", "--target", "esnext", "--module", "nodenext", "--allowImportingTsExtensions"];
+  const files = ["build/none.ts", "build/type_only.ts"];
+  const { stdout, status } = spawnSync(tsc, [...flags, "--noUnusedLocals", ...files], { cwd: root, encoding: "utf8" });
+  assert.equal(status, 0, stdout);
+});
+
 test("型が一致しなければ、tsc が失敗する", (t) => {
   const root = mkdtempSync(join(tmpdir(), "check-"));
   t.after(() => rmSync(root, { recursive: true }));
