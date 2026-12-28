@@ -1,10 +1,13 @@
 // cf を呼んで、Worker のバージョンとデプロイを操作する。cf の表示には account ID などが含まれるので、そのまま出力しない。
+import { join } from "node:path";
 import type { Cloudflare } from "./deploy.ts";
 
 export type Result = { code: number | null; stdout: string; stderr: string };
 // uploaded は、アップロードの結果として cf がファイルに書いた内容
 export type Run = (args: string[]) => Promise<Result & { uploaded: string }>;
 
+const MIGRATIONS = join(import.meta.dirname, "../../server/migrations");
+const BOOKMARK = /^[0-9a-f]+(?:-[0-9a-f]+)+$/;
 const VERSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -58,6 +61,26 @@ export function createCloudflare(worker: string, run: Run): Cloudflare {
       const full = versions.find((version) => version["percentage"] === 100);
       if (!full) throw new Error("100% でデプロイしているバージョンがない");
       return readId(full["version_id"]);
+    },
+    async bookmark(database) {
+      const { stdout } = await call("復元地点の取得", ["d1", "time-travel", "get-bookmark", database]);
+      const parsed = parse(stdout);
+      const bookmark = isObject(parsed) ? parsed["bookmark"] : undefined;
+      if (typeof bookmark !== "string" || !BOOKMARK.test(bookmark)) throw new Error("cf の応答に、復元地点がない");
+      return bookmark;
+    },
+    async pending(database) {
+      const { stdout } = await call("migration の取得", ["d1", "migrations", "list", database, "--dir", MIGRATIONS]);
+      const parsed = parse(stdout);
+      if (!Array.isArray(parsed)) throw new Error("cf の応答に、migration の一覧がない");
+      return parsed.map((migration: unknown) => {
+        const name = isObject(migration) ? migration["Name"] : undefined;
+        if (typeof name !== "string") throw new Error("cf の応答に、migration の名前がない");
+        return name;
+      });
+    },
+    async migrate(database) {
+      await call("migration の適用", ["d1", "migrations", "apply", database, "--dir", MIGRATIONS]);
     },
     async upload(commit) {
       const { uploaded } = await call("アップロード", [
