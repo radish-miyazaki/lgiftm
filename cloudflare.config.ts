@@ -8,6 +8,9 @@ export default defineConfig(({ mode }) => ({
     // workers.dev の URL は、staging だけで使う
     workersDev: mode !== "production",
     previewUrls: false,
-    env: { VERSION: bindings.versionMetadata() },
+    env: {
+      VERSION: bindings.versionMetadata(),
+      ...(mode === "production" ? {} : { IMAGES: bindings.r2({ name: "lgiftm-images-staging" }) }),
+    },
   },
 }));
