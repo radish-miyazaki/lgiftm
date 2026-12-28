@@ -12,7 +12,13 @@ export default defineConfig(({ mode }) => ({
     assets: { runWorkerFirst: ["/api/*"], notFoundHandling: "single-page-application" },
     env: {
       VERSION: bindings.versionMetadata(),
-      ...(mode === "production" ? {} : { IMAGES: bindings.r2({ name: "lgiftm-images-staging" }) }),
+      ...(mode === "production"
+        ? {}
+        : {
+            // lgiftm-staging
+            DATABASE: bindings.d1({ id: "8e0c2928-c313-4633-a3aa-872bf522f08f" }),
+            IMAGES: bindings.r2({ name: "lgiftm-images-staging" }),
+          }),
     },
   },
 }));
