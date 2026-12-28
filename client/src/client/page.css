@@ -1,10 +1,162 @@
 :root {
-  color-scheme: light dark;
+  --bar: #181818;
+  --line: #333;
+  --text: #f2f2f2;
+  --muted: #a8a8a8;
+  --error: #ff9d8a;
+
+  color-scheme: dark;
+  color: var(--text);
+  background: #000;
   font-family: system-ui, sans-serif;
   line-height: 1.6;
 }
 
-body {
+body,
+p {
   margin: 0;
-  padding: 1.5rem;
+}
+
+#app {
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  height: 100dvh;
+}
+
+.bar {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) 1fr;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 3.25rem;
+  padding: 0 0.5rem;
+  background: var(--bar);
+}
+
+header.bar {
+  border-bottom: 1px solid var(--line);
+}
+
+footer.bar {
+  border-top: 1px solid var(--line);
+}
+
+.name,
+.time {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.time {
+  padding-left: 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.picker,
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: start;
+  gap: 0.5rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0 0.5rem;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: none;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* 見えなくても、読み上げとキーボードで使えるようにする */
+h1,
+.picker input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.picker:focus-within,
+button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
+svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.play svg {
+  fill: currentColor;
+}
+
+.stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  padding: 0.5rem;
+}
+
+#preview {
+  position: absolute;
+  inset: 0.5rem;
+  width: calc(100% - 1rem);
+  height: calc(100% - 1rem);
+  object-fit: contain;
+}
+
+#preview.empty {
+  visibility: hidden;
+}
+
+.hint {
+  max-width: 32rem;
+  padding: 1rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  background: var(--bar);
+}
+
+.notice:not(:empty) {
+  border-top: 1px solid var(--line);
+}
+
+.notice p {
+  padding: 0.5rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.notice button {
+  flex: none;
+  text-decoration: underline;
+}
+
+.error {
+  color: var(--error);
 }
