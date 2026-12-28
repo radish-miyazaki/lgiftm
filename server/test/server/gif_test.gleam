@@ -243,3 +243,109 @@ pub fn allows_only_the_last_sub_block_to_be_short_test() {
     == Error(gif.UnexpectedByte(offset: first_data + 2))
   assert check(<<0>>) == Error(gif.UnexpectedByte(offset: first_data))
 }
+
+/// range_bytes ずつに分けて、続きから確かめる
+fn check_in_ranges(
+  bytes: BitArray,
+  range_bytes: Int,
+) -> Result(#(Int, Int, Int), gif.GifError) {
+  use gif <- result.map(continue(bytes, range_bytes, gif.start))
+  #(gif.width(gif), gif.height(gif), gif.frame_count(gif))
+}
+
+fn continue(
+  bytes: BitArray,
+  range_bytes: Int,
+  progress: gif.Progress,
+) -> Result(gif.Gif, gif.GifError) {
+  let size = bit_array.byte_size(bytes)
+  let length = int.min(range_bytes, size - progress.offset)
+  let assert Ok(range) = bit_array.slice(bytes, progress.offset, length)
+  use next <- result.try(gif.check_range(range, progress, size))
+  case next.offset < size {
+    True -> continue(bytes, range_bytes, next)
+    False -> gif.finish(next, size)
+  }
+}
+
+/// いちばん大きいカラーテーブルと、長さの違う画像データを持つコマ
+fn varied_frame(full_blocks: Int, last_block: Int) -> BitArray {
+  let table = list.repeat(<<0x2c, 0x3b, 0>>, 256) |> bit_array.concat
+  let last = case last_block {
+    0 -> <<>>
+    size -> sub_block(size)
+  }
+  let data = list.repeat(sub_block(255), full_blocks) |> bit_array.concat
+  <<
+    0x21, 0xf9, 4, 4, 5:16-little, 0, 0, 0x2c, 0:32, 16:16-little, 16:16-little,
+    0x87, table:bits, 8, data:bits, last:bits, 0,
+  >>
+}
+
+fn varied_gif() -> BitArray {
+  with_frames(<<
+    varied_frame(0, 1):bits,
+    small_frame():bits,
+    varied_frame(9, 0):bits,
+    varied_frame(3, 254):bits,
+    small_frame():bits,
+    varied_frame(1, 7):bits,
+  >>)
+}
+
+pub fn checks_ranges_split_anywhere_test() {
+  let bytes = varied_gif()
+  use _, range_bytes <- int.range(1000, bit_array.byte_size(bytes) + 1, Nil)
+  assert check_in_ranges(bytes, range_bytes) == Ok(#(16, 16, 6))
+  Nil
+}
+
+pub fn finds_the_same_errors_in_ranges_test() {
+  let bytes = varied_gif()
+  let size = bit_array.byte_size(bytes)
+  use _, offset <- int.range(0, size, Nil)
+  let assert Ok(before) = bit_array.slice(bytes, 0, offset)
+  let assert Ok(after) = bit_array.slice(bytes, offset + 1, size - offset - 1)
+  // 途中で切れたものと、1 バイトだけ違うもの
+  assert check_in_ranges(before, 1000) == check(before)
+  use value <- list.each([0, 0x3b, 0xff])
+  let changed = <<before:bits, value, after:bits>>
+  assert check_in_ranges(changed, 1000) == check(changed)
+}
+
+pub fn counts_frames_across_ranges_test() {
+  let max = limit.max_gif_frames
+  let check = fn(frames) { check_in_ranges(with_frames(frames), 1000) }
+  assert check(repeat_frames(max)) == Ok(#(16, 16, max))
+  assert check(repeat_frames(max + 1)) == Error(gif.TooManyFrames)
+  let outside = frame(1, 0, 16, 16)
+  assert check(<<repeat_frames(200):bits, outside:bits>>)
+    == Error(gif.InvalidFrameArea(index: 200))
+}
+
+pub fn finishes_only_at_the_end_of_the_file_test() {
+  let bytes = varied_gif()
+  let size = bit_array.byte_size(bytes)
+  let assert Ok(range) = bit_array.slice(bytes, 0, 2000)
+  let assert Ok(progress) = gif.check_range(range, gif.start, size)
+  assert gif.finish(progress, size) == Error(gif.Truncated)
+}
+
+pub fn finds_an_empty_image_at_any_split_test() {
+  let table = list.repeat(<<0x2c, 0x3b, 0>>, 256) |> bit_array.concat
+  let empty_frame = <<
+    0x21, 0xf9, 4, 4, 5:16-little, 0, 0, 0x2c, 0:32, 16:16-little, 16:16-little,
+    0x87, table:bits, 8, 0,
+  >>
+  let bytes =
+    with_frames(<<
+      varied_frame(6, 0):bits,
+      empty_frame:bits,
+      varied_frame(6, 0):bits,
+    >>)
+  let result = check(bytes)
+  let assert Error(gif.UnexpectedByte(_)) = result
+  use _, range_bytes <- int.range(1000, bit_array.byte_size(bytes) + 1, Nil)
+  assert check_in_ranges(bytes, range_bytes) == result
+  Nil
+}
