@@ -34,7 +34,7 @@ jobs:
       # ログは公開されるので、件数と結果だけを表示する
       - name: 使っているパッケージとツールの脆弱性をチェックする
         env:
-          # GitHub の API の回数制限を緩めるため
+          # GitHub の API の回数制限を緩めるように、token を渡す
           GITHUB_TOKEN: ${{ github.token }}
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'HEAD' }}
         run: node tools/check-vulnerabilities/main.ts --base "$BASE"
