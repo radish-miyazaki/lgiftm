@@ -36,3 +36,18 @@ pub fn has_ten_slots_test() {
   }
   assert measure.route("DELETE", "/" <> key) == expected
 }
+
+pub fn tries_only_with_slots_test() {
+  let assert Ok(id) = image_id.parse("measure0000000000000000009")
+  assert measure.route("POST", "/try/receive" <> slot)
+    == measure.Try(name: "receive", id:)
+  use path <- list.each([
+    slot,
+    "/try/receive" <> other,
+    "/try/receive",
+    "/try" <> slot,
+    "/try/a/b" <> slot,
+    "/other/receive" <> slot,
+  ])
+  assert measure.route("POST", path) == measure.NotFound
+}
