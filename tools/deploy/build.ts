@@ -1,4 +1,4 @@
-// cf build の結果が、デプロイしようとしている Worker のものかを確かめる。
+// cf build の結果が、デプロイしようとしている Worker のもので、binding に必須の項目があるかを確かめる。
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "./cf.ts";
@@ -9,12 +9,30 @@ const MODES = new Map([
   ["lgiftm-api", "production"],
 ]);
 
+// 使ってよい binding の種類と、必須の項目
+const BINDINGS = new Map<unknown, string | undefined>([
+  ["version-metadata", undefined],
+  ["d1", "id"],
+  ["r2", "name"],
+]);
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 async function readObject(path: string): Promise<Record<string, unknown>> {
   const value = parse(await readFile(path, "utf8").catch(() => ""));
   if (!isObject(value)) throw new Error("ビルドの結果を読み取れない");
   return value;
+}
+
+function checkBindings(env: unknown): void {
+  if (env === undefined) return;
+  if (!isObject(env)) throw new Error("binding を読み取れない");
+  for (const [name, binding] of Object.entries(env)) {
+    const type = isObject(binding) ? binding["type"] : undefined;
+    if (!isObject(binding) || !BINDINGS.has(type)) throw new Error(`使ってよい種類の binding ではない: ${name}`);
+    const required = BINDINGS.get(type);
+    if (required && !binding[required]) throw new Error(`binding に ${required} がない: ${name}`);
+  }
 }
 
 export async function checkBuild(output: string, worker: string): Promise<void> {
@@ -27,6 +45,7 @@ export async function checkBuild(output: string, worker: string): Promise<void> 
 
   const workers = await readdir(join(output, "workers")).catch(() => []);
   if (workers.length !== 1) throw new Error("ビルドした Worker が 1 つではない");
-  const { name } = await readObject(join(output, "workers", workers[0]!, "worker.config.json"));
+  const { name, env } = await readObject(join(output, "workers", workers[0]!, "worker.config.json"));
   if (name !== worker) throw new Error(`ビルドした Worker の名前が ${worker} ではない`);
+  checkBindings(env);
 }
