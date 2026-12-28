@@ -1,5 +1,6 @@
-// cf build の結果が、デプロイしようとしている Worker のもので、binding に必須の項目があるかを確かめる。
-import { readdir, readFile } from "node:fs/promises";
+// cf build の結果が、デプロイしようとしている Worker のもので、binding に必須の項目があるか、
+// 静的アセットを使うなら画面が入っているかを確かめる。
+import { access, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "./cf.ts";
 
@@ -45,7 +46,14 @@ export async function checkBuild(output: string, worker: string): Promise<void> 
 
   const workers = await readdir(join(output, "workers")).catch(() => []);
   if (workers.length !== 1) throw new Error("ビルドした Worker が 1 つではない");
-  const { name, env } = await readObject(join(output, "workers", workers[0]!, "worker.config.json"));
+  const directory = join(output, "workers", workers[0]!);
+  const { name, env, assets } = await readObject(join(directory, "worker.config.json"));
   if (name !== worker) throw new Error(`ビルドした Worker の名前が ${worker} ではない`);
   checkBindings(env);
+  // 入口の index.html がないと、cf build は画面のビルドを省いて成功する
+  for (const file of assets === undefined ? [] : ["index.html", "_headers"]) {
+    await access(join(directory, "assets", file)).catch(() => {
+      throw new Error(`静的アセットに ${file} がない`);
+    });
+  }
 }

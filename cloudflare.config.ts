@@ -8,6 +8,8 @@ export default defineConfig(({ mode }) => ({
     // workers.dev の URL は、staging だけで使う
     workersDev: mode !== "production",
     previewUrls: false,
+    // Worker を呼ぶのは /api/ の下だけ。ほかの GET には、ファイルがなくても、Worker を呼ばずに index.html を返す
+    assets: { runWorkerFirst: ["/api/*"], notFoundHandling: "single-page-application" },
     env: {
       VERSION: bindings.versionMetadata(),
       ...(mode === "production" ? {} : { IMAGES: bindings.r2({ name: "lgiftm-images-staging" }) }),

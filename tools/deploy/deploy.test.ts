@@ -248,13 +248,13 @@ test("戻す練習の指定は、ほかの Worker ではデプロイの前に失
   assert.match(stderr, /staging だけで使える/);
 });
 
-async function build(mode: unknown, names: string[], env?: unknown) {
+async function build(mode: unknown, names: string[], env?: unknown, assets?: unknown) {
   const output = await mkdtemp(join(tmpdir(), "build-"));
   await writeFile(join(output, "config.json"), JSON.stringify({ buildContext: { mode } }));
   for (const [index, name] of names.entries()) {
     const directory = join(output, "workers", String(index));
     await mkdir(directory, { recursive: true });
-    await writeFile(join(directory, "worker.config.json"), JSON.stringify({ name, env }));
+    await writeFile(join(directory, "worker.config.json"), JSON.stringify({ name, env, assets }));
   }
   return output;
 }
@@ -285,4 +285,15 @@ test("必須の項目がない binding と、一覧にない種類の binding �
   await assert.rejects(check({ VERSION, CACHE: { type: "kv", id: OLD } }), /使ってよい種類の binding ではない: CACHE/);
   await assert.rejects(check({ VERSION: null }), /使ってよい種類の binding ではない: VERSION/);
   await assert.rejects(check("VERSION"), /binding を読み取れない/);
+});
+
+test("静的アセットを使う Worker のビルドに、画面とヘッダーがなければ断る", async () => {
+  const output = await build("production", ["lgiftm-api"], undefined, {});
+  const folder = join(output, "workers/0/assets");
+  await assert.rejects(checkBuild(output, "lgiftm-api"), /index\.html がない/);
+  await mkdir(folder);
+  await writeFile(join(folder, "index.html"), "");
+  await assert.rejects(checkBuild(output, "lgiftm-api"), /_headers がない/);
+  await writeFile(join(folder, "_headers"), "");
+  await checkBuild(output, "lgiftm-api");
 });
