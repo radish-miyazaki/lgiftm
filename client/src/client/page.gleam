@@ -31,11 +31,14 @@ pub type Image {
   Moving(name: String, animation: Animation, index: Int, is_playing: Bool)
 }
 
-/// 画像を開く操作の、途中か失敗。前に開いた画像は、そのまま残る
+/// 画像を開くか書き出す操作の途中と、結果。前に開いた画像は、そのまま残る
 pub type Notice {
   Opening(name: String)
   FailedToOpen(name: String, error: OpenError)
   FailedToPlay
+  Exporting
+  Exported(url: String, bytes: Int)
+  FailedToExport
 }
 
 pub type Message {
@@ -46,6 +49,10 @@ pub type Message {
   UserClickedPlay
   PlayerShowedFrame(index: Int)
   PlayerFailedToShowFrame
+  UserClickedExport
+  UserCancelledExporting
+  PlayerExportedGif(url: String, bytes: Int)
+  PlayerFailedToExport
 }
 
 fn init(_: Nil) -> #(Model, Effect(Message)) {
@@ -96,7 +103,12 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
         Some(Moving(animation:, index:, is_playing: False, ..) as image) -> {
           let notice = case model.notice {
             Some(FailedToPlay) -> None
-            Some(Opening(..)) | Some(FailedToOpen(..)) | None -> model.notice
+            Some(Opening(..))
+            | Some(FailedToOpen(..))
+            | Some(Exporting)
+            | Some(Exported(..))
+            | Some(FailedToExport)
+            | None -> model.notice
           }
           #(
             Model(image: Some(Moving(..image, is_playing: True)), notice:),
@@ -123,12 +135,43 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
         Some(Still(..)) | None -> model.image
       }
       let notice = case model.notice {
-        // 中止のボタンを残す
-        Some(Opening(..)) -> model.notice
-        Some(FailedToOpen(..)) | Some(FailedToPlay) | None -> Some(FailedToPlay)
+        // 中止とダウンロードのボタンを残す
+        Some(Opening(..)) | Some(Exporting) | Some(Exported(..)) -> model.notice
+        Some(FailedToOpen(..))
+        | Some(FailedToPlay)
+        | Some(FailedToExport)
+        | None -> Some(FailedToPlay)
       }
       #(Model(image:, notice:), effect.none())
     }
+    UserClickedExport ->
+      case model.image {
+        // 知らせは 1 つしか出せないので、開いている途中のほかの画像はやめる
+        Some(image) -> #(
+          Model(..model, notice: Some(Exporting)),
+          effect.batch([
+            player.cancel_opening(),
+            player.export_gif(
+              delays(image),
+              on_exported: PlayerExportedGif,
+              on_failed: PlayerFailedToExport,
+            ),
+          ]),
+        )
+        None -> #(model, effect.none())
+      }
+    UserCancelledExporting -> #(
+      Model(..model, notice: None),
+      player.cancel_exporting(),
+    )
+    PlayerExportedGif(url:, bytes:) -> #(
+      Model(..model, notice: Some(Exported(url:, bytes:))),
+      effect.none(),
+    )
+    PlayerFailedToExport -> #(
+      Model(..model, notice: Some(FailedToExport)),
+      effect.none(),
+    )
   }
 }
 
@@ -139,13 +182,21 @@ pub fn start_opening(
   bytes bytes: Int,
   open open: Effect(Message),
 ) -> #(Model, Effect(Message)) {
-  case source.check_file_size(bytes) {
+  let #(notice, effect) = case source.check_file_size(bytes) {
     // 前に選んだ画像を開いている途中なら、それもやめる
-    Error(error) -> #(
-      Model(..model, notice: Some(FailedToOpen(name:, error:))),
-      player.cancel_opening(),
-    )
-    Ok(Nil) -> #(Model(..model, notice: Some(Opening(name:))), open)
+    Error(error) -> #(FailedToOpen(name:, error:), player.cancel_opening())
+    Ok(Nil) -> #(Opening(name:), open)
+  }
+  #(
+    Model(..model, notice: Some(notice)),
+    effect.batch([player.cancel_exporting(), effect]),
+  )
+}
+
+fn delays(image: Image) -> List(Int) {
+  case image {
+    Still(..) -> [source.still_length]
+    Moving(animation:, ..) -> source.delays(animation)
   }
 }
 
@@ -165,6 +216,10 @@ fn view(model: Model) -> Element(Message) {
       html.h1([], [html.text("LGifTM")]),
       view_picker(),
       html.p([attribute.class("name")], [html.text(shown_name(model.image))]),
+      case model.image {
+        Some(_) -> view_export(model.notice == Some(Exporting))
+        None -> element.none()
+      },
     ]),
     html.main([attribute.class("stage")], [
       html.canvas([
@@ -219,6 +274,18 @@ fn view_picker() -> Element(Message) {
   ])
 }
 
+fn view_export(is_exporting: Bool) -> Element(Message) {
+  html.button(
+    [
+      attribute.type_("button"),
+      attribute.class("export"),
+      attribute.disabled(is_exporting),
+      event.on_click(UserClickedExport),
+    ],
+    [html.text("書き出す")],
+  )
+}
+
 fn view_notice(notice: Notice) -> List(Element(Message)) {
   case notice {
     Opening(name:) -> [
@@ -238,6 +305,26 @@ fn view_notice(notice: Notice) -> List(Element(Message)) {
         html.text("次のコマを表示できなかったので、再生を止めました。"),
       ]),
     ]
+    Exporting -> [
+      html.p([], [html.text("書き出しています。")]),
+      html.button(
+        [attribute.type_("button"), event.on_click(UserCancelledExporting)],
+        [html.text("中止")],
+      ),
+    ]
+    Exported(url:, bytes:) -> [
+      html.p([], [
+        html.text("書き出しました（" <> format_size(bytes) <> "）。"),
+      ]),
+      html.a([attribute.href(url), attribute.download("lgtm.gif")], [
+        html.text("ダウンロード"),
+      ]),
+    ]
+    FailedToExport -> [
+      html.p([attribute.class("error")], [
+        html.text("書き出せませんでした。画像を開き直してから、もう一度試してください。"),
+      ]),
+    ]
   }
 }
 
@@ -253,9 +340,9 @@ fn view_controls(
   html.footer([attribute.class("bar")], [
     html.p([attribute.class("time")], [
       html.text(
-        format_time(source.start_time(animation, index))
+        format_hundredths(source.start_time(animation, index))
         <> " / "
-        <> format_time(source.length(animation)),
+        <> format_hundredths(source.length(animation)),
       ),
     ]),
     html.button(
@@ -279,9 +366,14 @@ fn icon(path: String) -> Element(message) {
   )
 }
 
-// time は 1/100 秒
-fn format_time(time: Int) -> String {
-  int.to_string(time / 100)
+// 上限を超えた容量が、上限と同じに見えないように、切り上げる
+fn format_size(bytes: Int) -> String {
+  format_hundredths({ bytes + 9999 } / 10_000) <> " MB"
+}
+
+// 1/100 を単位にした数を、小数で表す
+fn format_hundredths(value: Int) -> String {
+  int.to_string(value / 100)
   <> "."
-  <> string.pad_start(int.to_string(time % 100), to: 2, with: "0")
+  <> string.pad_start(int.to_string(value % 100), to: 2, with: "0")
 }

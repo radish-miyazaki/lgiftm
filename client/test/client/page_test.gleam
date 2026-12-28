@@ -12,6 +12,8 @@ const play = "再生"
 
 const stop = "停止"
 
+const export = "書き出す"
+
 fn start() -> Page {
   simulate.start(page.app(), Nil)
 }
@@ -36,6 +38,13 @@ fn has_button(page: Page, label: String) -> Bool {
     Ok(_) -> True
     Error(_) -> False
   }
+}
+
+fn is_disabled(page: Page) -> Bool {
+  query.has(
+    simulate.view(page),
+    query.and(query.class("export"), query.attribute("disabled", "")),
+  )
 }
 
 pub fn moving_image_plays_test() {
@@ -135,4 +144,48 @@ pub fn opened_image_clears_notice_test() {
     |> simulate.message(page.PlayerFailedToOpen("b.svg", source.Unsupported))
     |> open([50, 100], False)
   assert { simulate.model(page) }.notice == None
+}
+
+pub fn image_is_exported_test() {
+  assert !shows(start(), export)
+
+  let page = start() |> open([], False)
+  assert shows(page, export)
+  let page = simulate.click(page, on: query.element(query.class("export")))
+  assert { simulate.model(page) }.notice == Some(page.Exporting)
+  assert is_disabled(page)
+
+  let exported =
+    simulate.message(
+      page,
+      page.PlayerExportedGif(url: "blob:a", bytes: 4_990_001),
+    )
+  assert shows(exported, "書き出しました（5.00 MB）。")
+  assert query.has(
+    simulate.view(exported),
+    query.and(
+      query.attribute("href", "blob:a"),
+      query.attribute("download", "lgtm.gif"),
+    ),
+  )
+  assert !is_disabled(exported)
+
+  let failed = simulate.message(page, page.PlayerFailedToExport)
+  assert { simulate.model(failed) }.notice == Some(page.FailedToExport)
+  let cancelled = simulate.message(page, page.UserCancelledExporting)
+  assert { simulate.model(cancelled) }.notice == None
+}
+
+pub fn export_notice_remains_when_frame_is_not_shown_test() {
+  let assert Ok(animation) = source.new_animation([50, 100])
+  let image = page.Moving(name: "a.gif", animation:, index: 0, is_playing: True)
+  let check = fn(notice) {
+    let #(model, _) =
+      page.Model(image: Some(image), notice: Some(notice))
+      |> page.update(page.PlayerFailedToShowFrame)
+    let #(model, _) = page.update(model, page.UserClickedPlay)
+    assert model == page.Model(image: Some(image), notice: Some(notice))
+  }
+  check(page.Exporting)
+  check(page.Exported(url: "blob:a", bytes: 1))
 }

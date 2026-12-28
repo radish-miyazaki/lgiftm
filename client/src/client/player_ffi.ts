@@ -1,4 +1,5 @@
 import { type List, List$Empty, List$NonEmpty } from "../gleam.mjs";
+import { drawCaption } from "./caption.ts";
 import type { Reason } from "./image_file.ts";
 import { createPlayer } from "./player.ts";
 import {
@@ -30,7 +31,10 @@ const player = createPlayer({
     // 大きさを変えると、前の絵は消える
     canvas.width = picture.width;
     canvas.height = picture.height;
-    canvas.getContext("2d")?.drawImage(picture, 0, 0);
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.drawImage(picture, 0, 0);
+    drawCaption(context, picture.width, picture.height);
   },
   now: () => performance.now(),
   schedule(callback, milliseconds) {
@@ -55,6 +59,27 @@ export function listen(onPick: (file: PickedFile) => undefined): undefined {
     const file = event.dataTransfer?.files[0];
     if (file) onPick(file);
   });
+}
+
+let exportedUrl = "";
+
+export function exportGif(
+  delays: List<number>,
+  onExported: (url: string, bytes: number) => undefined,
+  onFailed: () => undefined,
+): undefined {
+  player.exportGif([...delays], (parts) => {
+    if (!parts) return onFailed();
+    const gif = new Blob(parts, { type: "image/gif" });
+    // 前に作った GIF のメモリを空ける
+    URL.revokeObjectURL(exportedUrl);
+    exportedUrl = URL.createObjectURL(gif);
+    return onExported(exportedUrl, gif.size);
+  });
+}
+
+export function cancelExporting(): undefined {
+  player.cancelExporting();
 }
 
 export const fileName = (file: PickedFile): string => file.name;

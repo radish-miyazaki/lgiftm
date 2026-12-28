@@ -5,13 +5,16 @@ import { setImmediate } from "node:timers/promises";
 import type { Request, Response } from "../../build/dev/javascript/client/client/image_worker.ts";
 import {
   app,
+  Message$UserCancelledExporting,
   Message$UserCancelledOpening,
+  Message$UserClickedExport,
   Message$UserClickedPlay,
   type Message$,
 } from "../../build/dev/javascript/client/client/page.mjs";
 import { max_file_bytes } from "../../build/dev/javascript/client/client/source.mjs";
 import { Result$Ok$0 } from "../../build/dev/javascript/client/gleam.mjs";
 import { dispatch, send, start_server_component } from "../../build/dev/javascript/lustre/lustre.mjs";
+import { register_callback } from "../../build/dev/javascript/lustre/lustre/server_component.mjs";
 
 class FakeWorker {
   onmessage?: (event: { data: Response }) => void;
@@ -29,6 +32,9 @@ class FakeWorker {
   open(delays: number[]) {
     this.onmessage?.({ data: { kind: "opened", delays, picture } });
   }
+  export(...sizes: number[]) {
+    this.onmessage?.({ data: { kind: "exported", parts: sizes.map((size) => new Uint8Array(size)) } });
+  }
   // 頼まれているコマを返し、その番号を返す
   sendFrame() {
     const request = this.requests.at(-1);
@@ -38,12 +44,30 @@ class FakeWorker {
   }
 }
 
-const picture = { width: 1, height: 1, close() {} };
+const picture = { width: 480, height: 240, close() {} };
 const workers: FakeWorker[] = [];
 const listeners = new Map<string, (event: object) => void>();
 let time = 0;
 let timers: { at: number; callback: () => void }[] = [];
 let drawn = 0;
+let captions = 0;
+const fonts = new Set<string>();
+const context = {
+  font: "",
+  drawImage: () => drawn++,
+  measureText: () => ({
+    actualBoundingBoxLeft: 0,
+    actualBoundingBoxRight: 100,
+    actualBoundingBoxAscent: 84,
+    actualBoundingBoxDescent: 0,
+  }),
+  strokeText() {},
+  fillText() {
+    captions++;
+    fonts.add(context.font);
+  },
+};
+const urls: string[] = [];
 
 async function advance(milliseconds: number) {
   time += milliseconds;
@@ -58,7 +82,7 @@ Object.assign(globalThis, {
   Worker: FakeWorker,
   document: {
     addEventListener: (name: string, listener: (event: object) => void) => listeners.set(name, listener),
-    querySelector: () => ({ getContext: () => ({ drawImage: () => drawn++ }) }),
+    querySelector: () => ({ getContext: () => context }),
   },
   matchMedia: () => ({ matches: false }),
   setTimeout(callback: () => void, milliseconds: number) {
@@ -71,12 +95,24 @@ Object.assign(globalThis, {
   },
 });
 performance.now = () => time;
+URL.createObjectURL = (gif) => {
+  assert.ok(gif instanceof Blob);
+  return `blob:${urls.push(`${gif.type} ${gif.size}`)}`;
+};
+URL.revokeObjectURL = (url) => void urls.push(`revoke ${url}`);
 
 async function start() {
   const runtime = Result$Ok$0(start_server_component(app(), undefined));
   assert.ok(runtime);
+  const updates: string[] = [];
+  send(
+    runtime,
+    register_callback((update) => void updates.push(JSON.stringify(update))),
+  );
   await advance(0);
   return {
+    // 最後の更新で変わった画面の一部
+    lastUpdate: () => updates.at(-1) ?? "",
     async act(message: Message$) {
       send(runtime, dispatch(message));
       await advance(0);
@@ -114,6 +150,9 @@ test("ドロップした GIF を、コマごとの時間で再生し、止める
   assert.equal(worker.sendFrame(), 1);
   await advance(0);
   assert.equal(drawn - before, 3);
+  assert.equal(captions, drawn);
+  // 高さ 240 の画像に合わせた大きさで描く
+  assert.match([...fonts].join(), /^900 96(\.\d+)?px [^0-9]+$/);
 });
 
 test("中止するか、大きすぎるファイルを選ぶと、開いている途中の画像をやめる", async () => {
@@ -126,4 +165,58 @@ test("中止するか、大きすぎるファイルを選ぶと、開いてい�
   assert.equal(second.isTerminated, false);
   assert.equal(await drop(max_file_bytes + 1), second);
   assert.equal(second.isTerminated, true);
+});
+
+test("プレビューと同じ時間で書き出し、ダウンロードの URL を作る", async () => {
+  const { act, drop } = await start();
+  (await drop()).open([0, 5]);
+  await advance(0);
+  await act(Message$UserClickedExport());
+  const moving = workers.at(-1)!;
+  assert.deepEqual(
+    moving.requests.map((request) => request.kind === "export" && [...request.delays]),
+    [[10, 5]],
+  );
+  moving.export(2, 3);
+  await advance(0);
+
+  (await drop()).open([]);
+  await advance(0);
+  await act(Message$UserClickedExport());
+  const still = workers.at(-1)!;
+  assert.deepEqual(
+    still.requests.map((request) => request.kind === "export" && [...request.delays]),
+    [[240]],
+  );
+  still.export(4);
+  assert.deepEqual(urls, ["revoke ", "image/gif 5", "revoke blob:2", "image/gif 4"]);
+});
+
+test("中止するか、別の画像を選ぶと、書き出しをやめる", async () => {
+  const { act, drop, lastUpdate } = await start();
+  (await drop()).open([]);
+  await advance(0);
+  await act(Message$UserClickedExport());
+  assert.match(lastUpdate(), /書き出しています/);
+  workers.at(-1)!.onmessage!({ data: { kind: "export-failed" } });
+  await advance(0);
+  assert.match(lastUpdate(), /書き出せませんでした/);
+
+  await act(Message$UserClickedExport());
+  const first = workers.at(-1)!;
+  await act(Message$UserCancelledExporting());
+  assert.equal(first.isTerminated, true);
+
+  await act(Message$UserClickedExport());
+  const second = workers.at(-1)!;
+  assert.equal(second.isTerminated, false);
+  const opening = await drop();
+  assert.deepEqual([second.isTerminated, opening.isTerminated], [true, false]);
+  // 開いている途中で書き出すと、開くほうをやめる
+  await act(Message$UserClickedExport());
+  assert.deepEqual([opening.isTerminated, workers.at(-1)!.isTerminated], [true, false]);
+
+  // 大きすぎるファイルを選んでも、書き出しをやめる
+  await drop(max_file_bytes + 1);
+  assert.equal(workers.at(-1)!.isTerminated, true);
 });
