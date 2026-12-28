@@ -248,13 +248,13 @@ test("戻す練習の指定は、ほかの Worker ではデプロイの前に失
   assert.match(stderr, /staging だけで使える/);
 });
 
-async function build(mode: unknown, names: string[]) {
+async function build(mode: unknown, names: string[], env?: unknown) {
   const output = await mkdtemp(join(tmpdir(), "build-"));
   await writeFile(join(output, "config.json"), JSON.stringify({ buildContext: { mode } }));
   for (const [index, name] of names.entries()) {
     const directory = join(output, "workers", String(index));
     await mkdir(directory, { recursive: true });
-    await writeFile(join(directory, "worker.config.json"), JSON.stringify({ name }));
+    await writeFile(join(directory, "worker.config.json"), JSON.stringify({ name, env }));
   }
   return output;
 }
@@ -272,4 +272,17 @@ test("ビルドの mode と Worker の名前が、デプロイする Worker と�
   await assert.rejects(check("production", ["lgiftm-api", "other"]), /1 つではない/);
   await assert.rejects(check("production", ["other"], "other"), /デプロイできる Worker ではない/);
   await assert.rejects(checkBuild(join(tmpdir(), "no-such-build"), "lgiftm-api"), /読み取れない/);
+});
+
+test("必須の項目がない binding と、一覧にない種類の binding を断る", async () => {
+  const check = async (env: unknown) => checkBuild(await build("production", ["lgiftm-api"], env), "lgiftm-api");
+  const VERSION = { type: "version-metadata" };
+  await check({ VERSION, DB: { type: "d1", id: OLD }, IMAGES: { type: "r2", name: "images" } });
+
+  await assert.rejects(check({ VERSION, DB: { type: "d1", name: "database" } }), /id がない: DB/);
+  await assert.rejects(check({ VERSION, DB: { type: "d1", id: "" } }), /id がない: DB/);
+  await assert.rejects(check({ VERSION, IMAGES: { type: "r2" } }), /name がない: IMAGES/);
+  await assert.rejects(check({ VERSION, CACHE: { type: "kv", id: OLD } }), /使ってよい種類の binding ではない: CACHE/);
+  await assert.rejects(check({ VERSION: null }), /使ってよい種類の binding ではない: VERSION/);
+  await assert.rejects(check("VERSION"), /binding を読み取れない/);
 });
