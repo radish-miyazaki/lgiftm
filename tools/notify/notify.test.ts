@@ -91,12 +91,13 @@ test("PR の番号と、仕組みを変えたファイルを調べる", async ()
     { filename: "server/src/a.ts", previous_filename: "tools/a.ts" },
     { filename: "client/tools/a.ts" },
     { filename: "cloudflare.config.ts" },
+    { filename: "hosts.ts" },
     { filename: "mise.toml.md" },
   ];
   assert.deepEqual(await describe((url) => (url.includes("/pulls") ? [merged] : { files })), {
     sha: SHA,
     pull: 7,
-    mechanisms: [".github/workflows/check.yml", "tools/a.ts", "cloudflare.config.ts"],
+    mechanisms: [".github/workflows/check.yml", "tools/a.ts", "cloudflare.config.ts", "hosts.ts"],
   });
 });
 
