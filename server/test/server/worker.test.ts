@@ -15,7 +15,11 @@ test("動いているバージョンの ID と commit を返す", async () => {
 });
 
 test("ほかの path と method には、本文のない 404 を返す", async () => {
-  for (const response of [await request("/"), await request("/api/version", "POST")]) {
+  for (const response of [
+    await request("/"),
+    await request("/api/version", "POST"),
+    await request("/api/measure/i/measure0000000000000000001.gif"),
+  ]) {
     assert.equal(response.status, 404);
     assert.equal(await response.text(), "");
   }

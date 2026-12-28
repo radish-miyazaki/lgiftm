@@ -36,7 +36,7 @@ pub fn handle(
   }
 }
 
-fn parse_path(path: String) -> Result(ImageId, Nil) {
+pub fn parse_path(path: String) -> Result(ImageId, Nil) {
   case path {
     "/i/" <> name ->
       case string.split_once(name, on: ".") {
