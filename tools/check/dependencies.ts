@@ -1,5 +1,6 @@
 // 実行時の依存が、許可したパッケージだけかをチェックする。間接の依存も含める。開発用の依存は対象にしない。
 import { stripTypeScriptTypes } from "node:module";
+import { withoutComments } from "./comments.ts";
 
 const ALLOWED = new Set([
   "gleam_erlang",
@@ -74,7 +75,7 @@ const BUILT_IN = /^(?:\.\.?\/|node:|cloudflare:)/;
 
 // 型だけの import は、実行時に残らないので対象にしない
 export function checkImports(path: string, source: string): string[] {
-  const code = stripTypeScriptTypes(source).replace(/\/\*[^]*?\*\/|^\s*\/\/.*$/gm, "");
+  const code = withoutComments(stripTypeScriptTypes(source));
   return [...code.matchAll(IMPORT)].flatMap(({ groups }) => {
     const target = groups?.from ?? groups?.path;
     if (target !== undefined) {

@@ -1,6 +1,7 @@
-// client と server の src で、TypeScript の置き場所と、フォルダの間の依存の向きをチェックする。
+// core、client、server の src で、TypeScript の置き場所と、フォルダの間の依存の向きをチェックする。
 import { stripTypeScriptTypes } from "node:module";
 import { posix } from "node:path";
+import { withoutComments } from "./comments.ts";
 
 // Workers かブラウザが読み込むファイル。ここだけが、Gleam の関数を呼ぶ
 const ENTRIES = new Set([
@@ -45,13 +46,10 @@ const ALLOWED = new Map([
 // 「server/account/login」なら「account」、「server/api」なら「api」
 const partOf = (module: string) => module.split("/")[1]?.replace(/\.\w+$/, "");
 
-const withoutComments = (source: string) => source.replace(/\/\*[^]*?\*\/|(?<=^|\s)\/\/.*$/gm, "");
-
 // 同じパッケージの中の、import している相手。module は「server/account/login」のような、src からの名前
 function importedModules(module: string, path: string, source: string): string[] {
-  const code = withoutComments(source);
-  if (path.endsWith(".gleam")) return [...code.matchAll(/^import ([\w/]+)/gm)].map(([, name]) => name!);
-  return [...code.matchAll(/\b(?:from|import)\s*\(?\s*["'`](\.[^"'`]*)["'`]/g)].map(([, name]) =>
+  if (path.endsWith(".gleam")) return [...source.matchAll(/^import ([\w/]+)/gm)].map(([, name]) => name!);
+  return [...withoutComments(source).matchAll(/\b(?:from|import)\s*\(?\s*["'`](\.[^"'`]*)["'`]/g)].map(([, name]) =>
     posix.join(posix.dirname(module), name!),
   );
 }
