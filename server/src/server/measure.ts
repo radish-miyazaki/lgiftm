@@ -1,9 +1,10 @@
 // GIF の保存と配信にかかる CPU 時間を測る入口。測り終えたら消す
 import { Result$isOk } from "../gleam.mjs";
-import { type Bucket, serveImage, storeGif } from "./image_storage.ts";
+import { serveImage, storeGif } from "./image_storage.ts";
 import { handle, route } from "./measure.mjs";
+import { type TrialBucket, trials } from "./measure_trials.ts";
 
-type MeasureBucket = Bucket & { delete(key: string): Promise<void> };
+type MeasureBucket = TrialBucket & { delete(key: string): Promise<void> };
 
 const empty = (status: number) => new Response(null, { status, headers: { "cache-control": "no-store" } });
 
@@ -26,6 +27,11 @@ export async function measure(
     return await handle<Promise<Response>>(
       route(request.method, path),
       async (id) => empty(Result$isOk(await storeGif(request, bucket, id)) ? 204 : 400),
+      async (name, id) => {
+        const run = trials.get(name);
+        if (!run) return empty(404);
+        return empty((await run({ request, bucket, id })) ? 204 : 400);
+      },
       async (key) => {
         await bucket.delete(key);
         return empty(204);
