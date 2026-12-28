@@ -36,7 +36,7 @@ pub type Frame {
   Frame(x: Int, y: Int, width: Int, height: Int)
 }
 
-/// ファイルの容量は確かめない。呼ぶ前に limit.check_gif_size を通す
+/// ファイルの容量は確かめないので、呼ぶ前に limit.check_gif_size を通す
 pub fn check(bytes: BitArray) -> Result(Gif, GifError) {
   use Structure(width:, height:, frames:) <- result.try(read(
     bytes,
@@ -93,7 +93,8 @@ fn check_frame_areas(
   })
 }
 
-/// ブロックの並びを読む。コマが max_frames を超えたら、残りは読まない。小さいコマを大量に並べたファイルで時間を使わないため。
+/// ブロックの並びを読む。
+/// 小さいコマを大量に並べたファイルで時間を使わないように、コマが max_frames を超えたら、残りは読まない。
 /// 遅延時間、LZW の最小符号サイズ、フラグの予約ビットなど、並びに関わらない値は見ない
 @external(javascript, "./gif_ffi.ts", "read")
 @internal
