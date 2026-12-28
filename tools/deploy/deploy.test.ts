@@ -385,30 +385,20 @@ test("main の最新かは、始める前に 1 回だけ調べる", async () => 
   assert.deepEqual([outcome, uploads], ["deployed", [0, 1]]);
 });
 
-test("確かめる送り先と合言葉を、環境と Worker の種類から選ぶ", () => {
-  const image = { kind: "image", mode: "staging", host: "image.example" } as const;
-  const api = { kind: "api", mode: "staging", host: "screen.example" } as const;
-  const env = { WORKER_ORIGIN: "https://worker.example", STAGING_KEY: KEY };
-
-  assert.deepEqual(chooseTarget(api, env), { origin: "https://worker.example", key: undefined });
-  assert.deepEqual(chooseTarget(image, env), { origin: "https://image.example", key: KEY });
-  for (const WORKER_ORIGIN of [undefined, ""]) {
-    assert.deepEqual(chooseTarget(api, { ...env, WORKER_ORIGIN }), { origin: "https://screen.example", key: KEY });
-  }
-  for (const worker of [image, api]) {
-    const { host } = worker;
-    const target = chooseTarget({ ...worker, mode: "production" }, { STAGING_KEY: KEY });
-    assert.deepEqual(target, { origin: `https://${host}`, key: undefined });
-    for (const STAGING_KEY of [undefined, ""]) {
-      assert.throws(() => chooseTarget(worker, { STAGING_KEY }), /STAGING_KEY がない/);
-    }
+test("割り当てたホスト名で確かめ、staging だけに合言葉を付ける", () => {
+  const host = "screen.example";
+  const origin = `https://${host}`;
+  assert.deepEqual(chooseTarget({ mode: "staging", host }, { STAGING_KEY: KEY }), { origin, key: KEY });
+  assert.deepEqual(chooseTarget({ mode: "production", host }, { STAGING_KEY: KEY }), { origin, key: undefined });
+  for (const STAGING_KEY of [undefined, ""]) {
+    assert.throws(() => chooseTarget({ mode: "staging", host }, { STAGING_KEY }), /STAGING_KEY がない/);
   }
 });
 
 test("戻す練習の指定は、ほかの Worker ではデプロイの前に失敗する", () => {
   const { status, stderr } = spawnSync(process.execPath, [join(import.meta.dirname, "main.ts")], {
     env: {
-      ...{ PATH: "/usr/bin", WORKER: "lgiftm-api", WORKER_ORIGIN: "https://example.com", REHEARSE_FAILURE: "true" },
+      ...{ PATH: "/usr/bin", WORKER: "lgiftm-api", REHEARSE_FAILURE: "true" },
       ...{ GITHUB_REPOSITORY: "o/r", GITHUB_SHA: COMMIT, CLOUDFLARE_API_TOKEN: "x", CLOUDFLARE_ACCOUNT_ID: "x" },
     },
     encoding: "utf8",
@@ -417,13 +407,21 @@ test("戻す練習の指定は、ほかの Worker ではデプロイの前に失
   assert.match(stderr, /staging だけで使える/);
 });
 
-async function build(mode: unknown, names: string[], env?: unknown, assets?: unknown) {
+const VERSION = { type: "version-metadata" };
+const IMAGES = { type: "r2", name: "images" };
+const NAMES = ["lgiftm-api", "lgiftm-img"];
+
+// envs は、Worker ごとの binding
+async function build(mode: unknown, names: string[], envs: Record<string, unknown> = {}) {
   const output = await mkdtemp(join(tmpdir(), "build-"));
   await writeFile(join(output, "config.json"), JSON.stringify({ buildContext: { mode } }));
   for (const [index, name] of names.entries()) {
     const directory = join(output, "workers", String(index));
     await mkdir(directory, { recursive: true });
-    await writeFile(join(directory, "worker.config.json"), JSON.stringify({ name, env, assets }));
+    await writeFile(
+      join(directory, "worker.config.json"),
+      JSON.stringify({ name, env: name in envs ? envs[name] : { VERSION, IMAGES } }),
+    );
   }
   return output;
 }
@@ -436,9 +434,6 @@ test("ビルドの mode と Worker の名前が、デプロイする Worker と�
       worker.mode,
       worker.host,
     ]);
-  assert.deepEqual(await names("staging", ["lgiftm-api-staging"], "lgiftm-api-staging"), [
-    ["lgiftm-api-staging", "api", "staging", "staging.lgiftm.app"],
-  ]);
   // 画像の Worker を先にする
   assert.deepEqual(await names("staging", ["lgiftm-api-staging", "lgiftm-img-staging"], "lgiftm-api-staging"), [
     ["lgiftm-img-staging", "image", "staging", "img-staging.lgiftm.app"],
@@ -457,6 +452,7 @@ test("ビルドの mode と Worker の名前が、デプロイする Worker と�
   for (const built of [
     [],
     ["lgiftm-img"],
+    ["lgiftm-api"],
     ["lgiftm-api", "other"],
     ["lgiftm-api", "lgiftm-img-staging"],
     ["lgiftm-api", "lgiftm-api"],
@@ -469,31 +465,61 @@ test("ビルドの mode と Worker の名前が、デプロイする Worker と�
 });
 
 test("必須の項目がない binding と、一覧にない種類の binding を断る", async () => {
-  const check = async (env: unknown, names = ["lgiftm-api"]) =>
-    (await checkBuild(await build("production", names, env), "lgiftm-api")).at(-1)?.database;
-  const VERSION = { type: "version-metadata" };
+  const check = async (env: unknown, name = "lgiftm-api") =>
+    (await checkBuild(await build("production", NAMES, { [name]: env }), "lgiftm-api")).at(-1)?.database;
   const DB = { type: "d1", id: OLD };
-  assert.equal(await check({ VERSION, DB, IMAGES: { type: "r2", name: "images" } }), OLD);
-  assert.equal(await check({ VERSION }), undefined);
+  assert.equal(await check({ VERSION, DB, IMAGES }), OLD);
+  assert.equal(await check({ VERSION, IMAGES }), undefined);
   // 画像の Worker は、D1 を使わない
-  await assert.rejects(check({ DB }, ["lgiftm-api", "lgiftm-img"]), /使ってよい種類の binding ではない: DB/);
-  await assert.rejects(check({ DB, OTHER: { type: "d1", id: NEW } }), /2 つ以上ある/);
+  await assert.rejects(check({ VERSION, IMAGES, DB }, "lgiftm-img"), /使ってよい種類の binding ではない: DB/);
+  await assert.rejects(check({ IMAGES, DB, OTHER: { type: "d1", id: NEW } }), /2 つ以上ある/);
 
-  await assert.rejects(check({ VERSION, DB: { type: "d1", name: "database" } }), /id がない: DB/);
-  await assert.rejects(check({ VERSION, DB: { type: "d1", id: "" } }), /id がない: DB/);
+  await assert.rejects(check({ IMAGES, DB: { type: "d1", name: "database" } }), /id がない: DB/);
+  await assert.rejects(check({ IMAGES, DB: { type: "d1", id: "" } }), /id がない: DB/);
   await assert.rejects(check({ VERSION, IMAGES: { type: "r2" } }), /name がない: IMAGES/);
-  await assert.rejects(check({ VERSION, CACHE: { type: "kv", id: OLD } }), /使ってよい種類の binding ではない: CACHE/);
-  await assert.rejects(check({ VERSION: null }), /使ってよい種類の binding ではない: VERSION/);
-  await assert.rejects(check("VERSION"), /binding を読み取れない/);
+  await assert.rejects(check({ IMAGES, CACHE: { type: "kv", id: OLD } }), /使ってよい種類の binding ではない: CACHE/);
+  await assert.rejects(check({ IMAGES, VERSION: null }), /使ってよい種類の binding ではない: VERSION/);
+  for (const env of ["VERSION", undefined]) await assert.rejects(check(env), /binding を読み取れない/);
+});
+
+test("画像の Worker に、バージョンと bucket の binding が 1 つずつなければ断る", async () => {
+  for (const [env, expected] of [
+    [{ IMAGES }, /version-metadata の binding が 1 つではない/],
+    [{ VERSION, OTHER: VERSION, IMAGES }, /version-metadata の binding が 1 つではない/],
+    [{ VERSION }, /r2 の binding が 1 つではない/],
+    [{ VERSION, IMAGES, OTHER: IMAGES }, /r2 の binding が 1 つではない/],
+  ] as const) {
+    await assert.rejects(checkBuild(await build("production", NAMES, { "lgiftm-img": env }), "lgiftm-api"), expected);
+  }
+});
+
+test("2 つの Worker の IMAGES が、同じ bucket でなければ断る", async () => {
+  const UPLOADS = { type: "r2", name: "uploads" };
+  const check = async (name: string, env: unknown) =>
+    checkBuild(await build("production", NAMES, { [name]: env }), "lgiftm-api");
+  // API の Worker は、ほかの bucket も使ってよい
+  assert.deepEqual(
+    (await check("lgiftm-api", { VERSION, IMAGES, UPLOADS })).map(({ images }) => images),
+    ["images", "images"],
+  );
+  for (const name of NAMES) {
+    await assert.rejects(check(name, { VERSION, IMAGES: UPLOADS }), /同じ bucket ではない/, name);
+    await assert.rejects(check(name, { VERSION, OTHER: IMAGES }), /IMAGES がない/, name);
+  }
+  await assert.rejects(check("lgiftm-api", { VERSION, IMAGES: VERSION }), /IMAGES がない/);
 });
 
 test("静的アセットを使う Worker のビルドに、画面とヘッダーがなければ断る", async () => {
-  const output = await build("production", ["lgiftm-api"], undefined, {});
-  const folder = join(output, "workers/0/assets");
+  const output = await build("production", NAMES);
+  const folder = join(output, "workers/0");
+  await writeFile(
+    join(folder, "worker.config.json"),
+    JSON.stringify({ name: "lgiftm-api", env: { VERSION, IMAGES }, assets: {} }),
+  );
   await assert.rejects(checkBuild(output, "lgiftm-api"), /index\.html がない/);
-  await mkdir(folder);
-  await writeFile(join(folder, "index.html"), "");
+  await mkdir(join(folder, "assets"));
+  await writeFile(join(folder, "assets/index.html"), "");
   await assert.rejects(checkBuild(output, "lgiftm-api"), /_headers がない/);
-  await writeFile(join(folder, "_headers"), "");
+  await writeFile(join(folder, "assets/_headers"), "");
   await checkBuild(output, "lgiftm-api");
 });

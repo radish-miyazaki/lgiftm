@@ -19,6 +19,8 @@ export type Worker = {
   host: string;
   // 使う D1 の ID
   database: string | undefined;
+  // 公開中の画像を置く bucket の名前
+  images: string;
 };
 
 // 使ってよい binding の種類と、必須の項目
@@ -36,34 +38,42 @@ async function readObject(path: string): Promise<Record<string, unknown>> {
   return value;
 }
 
-// 使う D1 の ID を返す
-function checkBindings(env: unknown, allowed: typeof IMAGE_BINDINGS): string | undefined {
-  if (env === undefined) return undefined;
+function readBindings(env: unknown, kind: Worker["kind"]): Pick<Worker, "database" | "images"> {
   if (!isObject(env)) throw new Error("binding を読み取れない");
+  const allowed = kind === "image" ? IMAGE_BINDINGS : API_BINDINGS;
+  const types: unknown[] = [];
   const databases: string[] = [];
   for (const [name, binding] of Object.entries(env)) {
     const type = isObject(binding) ? binding["type"] : undefined;
     if (!isObject(binding) || !allowed.has(type)) throw new Error(`使ってよい種類の binding ではない: ${name}`);
     const required = allowed.get(type);
     if (required && !binding[required]) throw new Error(`binding に ${required} がない: ${name}`);
+    types.push(type);
     if (type === "d1") databases.push(String(binding["id"]));
   }
   // migration のフォルダは 1 つだけ
   if (databases.length > 1) throw new Error("D1 の binding が 2 つ以上ある");
-  return databases[0];
+  for (const required of kind === "image" ? IMAGE_BINDINGS.keys() : []) {
+    if (types.filter((type) => type === required).length !== 1) {
+      throw new Error(`画像の Worker の ${required} の binding が 1 つではない`);
+    }
+  }
+  const images = env["IMAGES"];
+  if (!isObject(images) || images["type"] !== "r2") throw new Error("r2 の binding の IMAGES がない");
+  return { database: databases[0], images: String(images["name"]) };
 }
 
 async function readWorker(directory: string, { image, mode, hosts }: Environment): Promise<Worker> {
   const { name, env, assets } = await readObject(join(directory, "worker.config.json"));
   const kind = name === image ? "image" : "api";
-  const database = checkBindings(env, kind === "image" ? IMAGE_BINDINGS : API_BINDINGS);
+  const bindings = readBindings(env, kind);
   // 入口の index.html がないと、cf build は画面のビルドを省いて成功する
   for (const file of assets === undefined ? [] : ["index.html", "_headers"]) {
     await access(join(directory, "assets", file)).catch(() => {
       throw new Error(`静的アセットに ${file} がない`);
     });
   }
-  return { name: String(name), kind, mode, host: kind === "image" ? hosts.image : hosts.screen, database };
+  return { name: String(name), kind, mode, host: kind === "image" ? hosts.image : hosts.screen, ...bindings };
 }
 
 // ビルドした Worker を、デプロイする順に返す。API が返す画像の URL を先に使えるように、画像の Worker を先にする
@@ -78,9 +88,11 @@ export async function checkBuild(output: string, api: string): Promise<Worker[]>
   const folders = await readdir(join(output, "workers")).catch(() => []);
   const workers = await Promise.all(folders.map((folder) => readWorker(join(output, "workers", folder), environment)));
   const names = workers.map(({ name }) => name).sort();
-  // 画像の Worker を足すまでは、API の Worker だけでもよい
-  if (names.join() !== api && names.join() !== [api, environment.image].sort().join()) {
+  if (names.join() !== [api, environment.image].sort().join()) {
     throw new Error(`ビルドした Worker が、${api} と ${environment.image} ではない`);
+  }
+  if (workers.some(({ images }) => images !== workers[0]?.images)) {
+    throw new Error("2 つの Worker の IMAGES が、同じ bucket ではない");
   }
   return workers.sort((a, b) => Number(a.kind === "api") - Number(b.kind === "api"));
 }
