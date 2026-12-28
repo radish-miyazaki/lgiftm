@@ -63,3 +63,7 @@ jobs:
         run: node tools/check/main.ts commits HEAD^2 HEAD^1
       - name: フォーマット、ビルド、型、テストをチェックする
         run: node tools/check/main.ts full
+      - name: ビルドした Worker を Miniflare で動かす
+        run: |
+          node_modules/.bin/cf build --mode staging
+          node --test server/test/integration/*.ts
