@@ -42,10 +42,12 @@ pub type Progress {
 pub const start =
   Progress(offset: 0, width: 0, height: 0, frame_count: 0, is_in_image: False)
 
-/// 範囲から読んだだけの値。上限も、コマの位置も確かめていない
+/// 範囲を読んだ結果。Result の中身は、TypeScript の実装と型が違っても見つからないので、専用の型にする
 @internal
-pub type Section {
+pub type Reading {
+  /// 読んだだけの値。上限も、コマの位置も確かめていない
   Section(next: Progress, frames: List(Frame))
+  Invalid(reason: GifError)
 }
 
 @internal
@@ -62,15 +64,14 @@ pub fn check_range(
   progress: Progress,
   file_size: Int,
 ) -> Result(Progress, GifError) {
-  use Section(next:, frames:) <- result.try(read(
-    bytes,
-    progress,
-    file_size,
-    limit.max_gif_frames,
-  ))
-  use _ <- result.try(check_dimensions(next.width, next.height))
-  use _ <- result.map(check_frame_areas(frames, progress.frame_count, next))
-  next
+  case read(bytes, progress, file_size, limit.max_gif_frames) {
+    Invalid(reason:) -> Error(reason)
+    Section(next:, frames:) -> {
+      use _ <- result.try(check_dimensions(next.width, next.height))
+      use _ <- result.map(check_frame_areas(frames, progress.frame_count, next))
+      next
+    }
+  }
 }
 
 /// 最後まで確かめ終わった値から、GIF を作る
@@ -143,4 +144,4 @@ pub fn read(
   progress: Progress,
   file_size: Int,
   max_frames: Int,
-) -> Result(Section, GifError)
+) -> Reading
