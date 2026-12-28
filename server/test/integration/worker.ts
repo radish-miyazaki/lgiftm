@@ -1,24 +1,9 @@
 // cf build の結果を、Miniflare で動かす。
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { after, test } from "node:test";
-import { Miniflare } from "miniflare";
+import { start } from "../server/build_output.ts";
 
-const OUTPUT = join(import.meta.dirname, "../../../.cloudflare/output/v1/workers/default");
-const config = JSON.parse(readFileSync(join(OUTPUT, "worker.config.json"), "utf8"));
-const contents = readFileSync(join(OUTPUT, "bundle/index.js"), "utf8");
-const miniflare = new Miniflare({
-  workers: [
-    {
-      config: {
-        ...config,
-        manifest: { mainModule: "index.js", modules: { "index.js": { type: "esm", contents } } },
-        assets: { ...config.assets, directory: join(OUTPUT, "assets"), hasUserWorker: true },
-      },
-    },
-  ],
-});
+const miniflare = start();
 after(() => miniflare.dispose());
 
 const get = (path: string) => miniflare.dispatchFetch(`https://example.com${path}`);
