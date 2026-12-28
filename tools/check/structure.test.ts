@@ -60,6 +60,7 @@ import { sign } from "./secret.ts";
     'const a = await import("./a.mjs");',
     'import { Result$Ok } from "../../gleam.mjs";',
     'import {\n  Reply$Rows, // 行 (仮)\n  run,\n} from "./a.mjs";',
+    'const a = "image/*";\nimport { run } from "./a.mjs";\n/** 説明 */',
   ];
   for (const source of cases) {
     assert.equal(check(path, source).length, 1, source);
@@ -119,7 +120,18 @@ test("フォルダの間の import の向きを守らせる", () => {
   for (const target of ["../platform/player.ts", "../image_file.ts"]) {
     assert.equal(typescript(`${client}/gif/gif_reader.ts`, target).length, 1, target);
   }
-  assert.equal(check(`${client}/gif/a.ts`, 'import "../page.ts";').length, 1);
+  for (const source of ['// import "../page.ts";', 'const a = 1 / 2; // import "../page.ts";']) {
+    assert.deepEqual(check(`${client}/gif/a.ts`, source), [], source);
+  }
+  for (const line of ["", '"image/*";', "const a = 1 / 2; // src/**/*.ts"]) {
+    const source = `${line}\nimport "../page.ts";\n/** 説明 */`;
+    assert.equal(check(`${client}/gif/a.ts`, source).length, 1, source);
+  }
+  for (const comment of ["// import server/image/publish", "/// import server/image/publish"]) {
+    assert.deepEqual(check(`${server}/account/login.gleam`, comment), [], comment);
+  }
+  const strings = 'const a = "image/*"\nimport server/image/publish\nconst b = "*/"';
+  assert.equal(check(`${server}/account/login.gleam`, strings).length, 1);
   assert.equal(check(`${client}/gif/a.ts`, 'await import("../page.ts");').length, 1);
   assert.equal(check(`${client}/gif/a.ts`, 'export { a } from "../page.ts";').length, 1);
 });

@@ -65,8 +65,13 @@ test("npm のパッケージの実行時の import を拒否する", () => {
     'const a = await import("a");',
     "const a = await import(name);",
     'import { type A } from "a";',
+    'import a/* b */from "a";',
   ];
   for (const source of cases) assert.equal(checkImports("a.ts", source).length, 1, source);
+  for (const line of ['const a = "image/*";', "const a = 1; // image/*", "const a = 1 / 2; // src/**/*.ts"]) {
+    const source = `${line}\nimport "a";\n/** 説明 */\n`;
+    assert.equal(checkImports("a.ts", source).length, 1, source);
+  }
 });
 
 test("相対パス、組み込みのモジュール、型だけの import を許可する", () => {
@@ -76,6 +81,7 @@ import { env } from "cloudflare:workers";
 import { Buffer } from "node:buffer";
 import type { C } from "c";
 // import "d";
+const half = 1 / 2; // import "e";
 export const from = (value: C) => a(b, env, Buffer, value);
 export const list = Array.from("abc").concat(Array.from(from));
 `;
