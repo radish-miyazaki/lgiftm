@@ -1,5 +1,9 @@
 //// 編集の元にする画像
 
+import client/platform/open_error.{
+  type OpenError, Broken, TooManyBytes, TooManyFrames, TooManyPixels, TooNarrow,
+  TooSlow, Unsupported, WorkerFailed,
+}
 import gleam/int
 import gleam/list
 
@@ -13,19 +17,6 @@ pub const max_still_pixels = 50_000_000
 
 /// 長辺が、短辺の何倍までか
 pub const max_aspect_ratio = 10
-
-pub type OpenError {
-  Unsupported
-  Broken
-  TooManyBytes
-  TooManyPixels
-  TooManyFrames
-  TooNarrow
-  /// 決めた時間の内に終わらない
-  TooSlow
-  /// 画像を読む Web Worker を、読み込めないか、動かせない
-  WorkerFailed
-}
 
 pub fn check_file_size(bytes: Int) -> Result(Nil, OpenError) {
   case bytes > max_file_bytes {

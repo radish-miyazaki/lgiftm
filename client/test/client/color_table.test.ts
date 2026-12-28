@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chooseColors } from "../../src/client/color_table.ts";
+import { chooseColors } from "../../src/client/gif/color_table.ts";
 
 const image = (...colors: number[][]) => Uint8ClampedArray.from(colors.flatMap((color) => [...color, 255]));
 

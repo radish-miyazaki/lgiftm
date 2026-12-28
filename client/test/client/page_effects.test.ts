@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import type { Request, Response } from "../../build/dev/javascript/client/client/image_worker.ts";
+import type { Request, Response } from "../../build/dev/javascript/client/client/platform/player.ts";
 import {
   app,
   Message$UserCancelledExporting,

@@ -1,5 +1,21 @@
 // Web Worker とのやり取りと、コマを出す時刻の管理。
-import type { Request, Response } from "./image_worker.ts";
+
+// 開けない理由のうち、画像の中身で決まるもの
+export type Reason = "unsupported" | "broken" | "too-many-pixels" | "too-many-frames" | "too-narrow";
+export type Request =
+  | { kind: "open"; file: Blob }
+  | { kind: "frame"; id: number; index: number }
+  // delays は、書き出すコマの時間（1/100 秒）
+  | { kind: "export"; file: Blob; delays: number[] };
+export type Response =
+  // delays は、ファイルに書かれたコマの時間（1/100 秒）。静止画では空
+  | { kind: "opened"; delays: number[]; picture: ImageBitmap }
+  | { kind: "failed"; reason: Reason }
+  | { kind: "frame"; id: number; picture: ImageBitmap }
+  | { kind: "frame-failed"; id: number }
+  // parts をつなげると、1 つの GIF になる
+  | { kind: "exported"; parts: Uint8Array<ArrayBuffer>[] }
+  | { kind: "export-failed" };
 
 type OpenResult = Extract<Response, { kind: "opened" | "failed" }> | { kind: "too-slow" } | { kind: "worker-failed" };
 

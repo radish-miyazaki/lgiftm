@@ -1,7 +1,5 @@
-import { type List, List$Empty, List$NonEmpty } from "../gleam.mjs";
+import { type List, List$Empty, List$NonEmpty } from "../../gleam.mjs";
 import { drawCaption } from "./caption.ts";
-import type { Reason } from "./image_file.ts";
-import { createPlayer } from "./player.ts";
 import {
   type OpenError$,
   OpenError$Broken,
@@ -11,7 +9,8 @@ import {
   OpenError$TooSlow,
   OpenError$Unsupported,
   OpenError$WorkerFailed,
-} from "./source.mjs";
+} from "./open_error.mjs";
+import { createPlayer, type Reason } from "./player.ts";
 
 export type PickedFile = File;
 
@@ -24,7 +23,7 @@ const ERRORS: Record<Reason, () => OpenError$> = {
 };
 
 const player = createPlayer({
-  createWorker: () => new Worker(new URL("./image_worker.ts", import.meta.url), { type: "module" }),
+  createWorker: () => new Worker(new URL("../image_worker.ts", import.meta.url), { type: "module" }),
   draw(picture) {
     const canvas = document.querySelector<HTMLCanvasElement>("#preview");
     if (!canvas) return;

@@ -1,7 +1,8 @@
 //// 画面の全体
 
-import client/player.{type PickedFile}
-import client/source.{type Animation, type OpenError}
+import client/platform/open_error.{type OpenError}
+import client/platform/player.{type PickedFile}
+import client/source.{type Animation}
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/string

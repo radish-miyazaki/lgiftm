@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createFrames } from "../../src/client/frames.ts";
+import { createFrames } from "../../src/client/gif/frames.ts";
 
 function create(capacity: number, count = 5) {
   const log: string[] = [];

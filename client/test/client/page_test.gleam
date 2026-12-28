@@ -1,4 +1,5 @@
 import client/page
+import client/platform/open_error
 import client/source
 import gleam/option.{None, Some}
 import lustre/dev/query
@@ -78,10 +79,13 @@ pub fn failure_keeps_previous_image_test() {
   let page =
     start()
     |> open([50, 100], False)
-    |> simulate.message(page.PlayerFailedToOpen("b.svg", source.Unsupported))
+    |> simulate.message(page.PlayerFailedToOpen("b.svg", open_error.Unsupported))
   assert shows(page, "a.gif")
   assert has_button(page, stop)
-  assert shows(page, "「b.svg」: " <> source.describe_error(source.Unsupported))
+  assert shows(
+    page,
+    "「b.svg」: " <> source.describe_error(open_error.Unsupported),
+  )
 }
 
 pub fn opening_can_be_cancelled_test() {
@@ -105,7 +109,8 @@ pub fn too_large_file_is_not_opened_test() {
       bytes: source.max_file_bytes + 1,
       open: effect.none(),
     )
-  assert model.notice == Some(page.FailedToOpen("a.gif", source.TooManyBytes))
+  assert model.notice
+    == Some(page.FailedToOpen("a.gif", open_error.TooManyBytes))
 }
 
 pub fn playing_stops_when_frame_is_not_shown_test() {
@@ -141,7 +146,7 @@ pub fn opening_goes_on_when_frame_is_not_shown_test() {
 pub fn opened_image_clears_notice_test() {
   let page =
     start()
-    |> simulate.message(page.PlayerFailedToOpen("b.svg", source.Unsupported))
+    |> simulate.message(page.PlayerFailedToOpen("b.svg", open_error.Unsupported))
     |> open([50, 100], False)
   assert { simulate.model(page) }.notice == None
 }
