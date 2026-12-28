@@ -55,9 +55,9 @@ async function openPage(browser: Browser, viewport: typeof PC, reducedMotion: "r
     problems.push(problem);
   };
   page.on("pageerror", (error) => report(error.message));
-  // CSP の違反も、ここに出る
+  // CSP の違反も、ここに出る。アイコンはまだないので、Firefox が自分で読みにいって止められた分は除く
   page.on("console", (message) => {
-    if (message.type() === "error") report(message.text());
+    if (message.type() === "error" && !message.text().includes(`${origin}/favicon.ico`)) report(message.text());
   });
   // blob: は、ブラウザの中だけで使う URL
   page.on("request", (request) => {
