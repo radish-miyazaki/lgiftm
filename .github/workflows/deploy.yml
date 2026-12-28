@@ -70,7 +70,9 @@ jobs:
           done
       - name: ビルドする
         run: |
-          (cd server && gleam build --warnings-as-errors)
+          for package in client server; do
+            (cd "$package" && gleam build --warnings-as-errors)
+          done
           node_modules/.bin/cf build --mode staging
       # secret は、このステップだけに渡す
       - name: デプロイして確かめる
