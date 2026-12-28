@@ -17,10 +17,13 @@ const TRANSPARENT = 0;
 const MAX_CODES = 4096;
 const MAX_SUB_BLOCK = 255;
 
-// 色の差（RGB の差の 2 乗の合計）がこの値までなら、同じ色とみなす
+// 前のコマとの色の差（RGB の差の 2 乗の合計）がこの値までなら、描き直さない
 const TOLERANCE = 48;
+// 色の差がこの値までの色には、圧縮のときに代えてよい
+const REPLACEABLE = 150;
 
 type Area = { x: number; y: number; width: number; height: number };
+type Bytes = Uint8ClampedArray | Uint8Array;
 
 // pictures は 1 つずつ取り出し、次を取り出す前に使い終える。返した順につなげると、1 つの GIF になる
 export function* write(
@@ -38,30 +41,35 @@ export function* write(
   for (const { pixels, delay } of pictures) {
     const area = findChanges(drawn, pixels, indexes, width);
     const table = chooseColors(pixels, indexes, colors - 1);
+    // indexes の一部を近い色に代えるので、描いた色は、書き出した後の indexes から求める
+    const frame = encodeFrame(indexes, area, width, table, delay);
     for (let i = 0; i < indexes.length; i++) {
       const index = indexes[i]!;
       if (index === TRANSPARENT) continue;
       copyColor(drawn.original, i * 4, pixels, i * 4);
       copyColor(drawn.reduced, i * 4, table, (index - 1) * 3);
     }
-    yield encodeFrame(indexes, area, width, table, delay);
+    yield frame;
   }
   yield Uint8Array.of(TRAILER);
 }
 
-function copyColor(to: Uint8ClampedArray, at: number, from: Uint8ClampedArray | Uint8Array, start: number) {
+function copyColor(to: Uint8ClampedArray, at: number, from: Bytes, start: number) {
   to[at] = from[start]!;
   to[at + 1] = from[start + 1]!;
   to[at + 2] = from[start + 2]!;
   to[at + 3] = 255;
 }
 
-function isSimilar(drawn: Uint8ClampedArray, pixels: Uint8ClampedArray, at: number): boolean {
-  const red = pixels[at]! - drawn[at]!;
-  const green = pixels[at + 1]! - drawn[at + 1]!;
-  const blue = pixels[at + 2]! - drawn[at + 2]!;
-  return drawn[at + 3] !== 0 && red * red + green * green + blue * blue <= TOLERANCE;
+function difference(a: Bytes, aStart: number, b: Bytes, bStart: number): number {
+  const red = a[aStart]! - b[bStart]!;
+  const green = a[aStart + 1]! - b[bStart + 1]!;
+  const blue = a[aStart + 2]! - b[bStart + 2]!;
+  return red * red + green * green + blue * blue;
 }
+
+const isSimilar = (drawn: Uint8ClampedArray, pixels: Uint8ClampedArray, at: number) =>
+  drawn[at + 3] !== 0 && difference(drawn, at, pixels, at) <= TOLERANCE;
 
 // 描き直す画素の indexes を 1 に、ほかを透明にして、描き直す範囲を返す。
 // 元の色が動いていなければ、減色で差が残っていても描き直さない。
@@ -91,6 +99,7 @@ function findChanges(
   return { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
 }
 
+// indexes の一部を、近い色の番号に書き換える
 function encodeFrame(
   indexes: Uint8Array,
   area: Area,
@@ -103,7 +112,7 @@ function encodeFrame(
   const head = [0x21, 0xf9, 4, (1 << 2) | 1, ...u16(delay), TRANSPARENT, 0];
   head.push(0x2c, ...[area.x, area.y, area.width, area.height].flatMap(u16), 0x80 | (bits - 1));
 
-  const data = compress(indexes, area, screenWidth, bits);
+  const data = compress(indexes, area, screenWidth, bits, findReplacements(table));
   const dataStart = head.length + (3 << bits) + 1;
   const bytes = new Uint8Array(dataStart + data.length + Math.ceil(data.length / MAX_SUB_BLOCK) + 1);
   bytes.set(head);
@@ -119,8 +128,28 @@ function encodeFrame(
   return bytes;
 }
 
-// indexes のうち area の範囲を、LZW で圧縮する
-function compress(indexes: Uint8Array, area: Area, screenWidth: number, minCodeSize: number): Uint8Array {
+// 番号ごとに、代えてよい色の番号を、近い順に並べる。透明は、ほかの色に代えず、ほかの色からも代えない
+function findReplacements(table: Uint8Array): number[][] {
+  const starts = Array.from({ length: table.length / 3 }, (_, i) => i * 3);
+  const replacements = starts.map((start) => {
+    const distance = (other: number) => difference(table, start, table, other);
+    return starts
+      .filter((other) => other !== start && distance(other) <= REPLACEABLE)
+      .sort((a, b) => distance(a) - distance(b))
+      .map((other) => other / 3 + 1);
+  });
+  return [[], ...replacements];
+}
+
+// indexes のうち area の範囲を、LZW で圧縮する。
+// 同じ列が続くほど小さくなるので、辞書にある列が続かなくなったら、近い色に代えて続くかを見る。代えた番号は indexes に書き込む
+function compress(
+  indexes: Uint8Array,
+  area: Area,
+  screenWidth: number,
+  minCodeSize: number,
+  replacements: number[][],
+): Uint8Array {
   const clear = 1 << minCodeSize;
   // 符号は 12 ビット以下で、1 画素につき 1 つまでなので、1 画素に 2 バイトあれば、途中で辞書を消す符号も入る。
   // 足した分は、最初と最後の符号に使う
@@ -152,6 +181,12 @@ function compress(indexes: Uint8Array, area: Area, screenWidth: number, minCodeS
       const key = code * 256 + index;
       if (longer[key] !== 0) {
         code = longer[key]!;
+        continue;
+      }
+      const replacement = replacements[index]!.find((other) => longer[code * 256 + other] !== 0);
+      if (replacement !== undefined) {
+        indexes[i] = replacement;
+        code = longer[code * 256 + replacement]!;
         continue;
       }
       put(code);
