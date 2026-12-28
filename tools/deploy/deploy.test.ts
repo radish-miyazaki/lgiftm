@@ -5,10 +5,10 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { checkBuild } from "./build.ts";
+import { checkBuild, type Worker } from "./build.ts";
 import { createCloudflare, type Run } from "./cf.ts";
-import { createConfirm } from "./confirm.ts";
-import { deploy, type Share } from "./deploy.ts";
+import { chooseTarget, createConfirm } from "./confirm.ts";
+import { deploy, deployAll, type Options, type Share } from "./deploy.ts";
 
 const OLD = "11111111-1111-4111-8111-111111111111";
 const NEW = "33333333-3333-4333-8333-333333333333";
@@ -17,10 +17,9 @@ const wait = async () => {};
 
 // デプロイの状態を持つ偽の Cloudflare で実行する。fails には、失敗させる操作の番号（1 から）を渡す
 async function run(
-  { place = [], confirm = [], latest = true, upload = true, applied = false, migration = "" } = {} as {
+  { place = [], confirm = [], upload = true, applied = false, migration = "" } = {} as {
     place?: number[];
     confirm?: number[];
-    latest?: boolean;
     upload?: boolean;
     // 失敗したデプロイの命令も、反映される
     applied?: boolean;
@@ -67,7 +66,6 @@ async function run(
       const full = shares.find(({ percentage }) => percentage === 100)?.id;
       assert.ok(how === "direct" ? shares.some((share) => share.id === id) : full === id);
     },
-    isLatest: async () => latest,
     log: (message) => logs.push(message),
   }).catch((error: unknown) => String(error));
   return { outcome, calls, logs, full: shares.find(({ percentage }) => percentage === 100)?.id };
@@ -86,7 +84,7 @@ test("D1 の復元地点を記録し、migration を適用してからアップ�
   const { outcome, calls, logs } = await run({ migration: "成功" });
   assert.equal(outcome, "deployed");
   assert.deepEqual(calls.slice(0, 3), ["bookmark database", "migrate database", "upload"]);
-  assert.deepEqual(logs.slice(1, 3), ["D1 の復元地点: 0-1", "適用する migration: 0001_a.sql"]);
+  assert.deepEqual(logs.slice(2, 4), ["D1 の復元地点: 0-1", "適用する migration: 0001_a.sql"]);
 
   const applied = await run({ migration: "適用済み" });
   assert.deepEqual(applied.calls.slice(0, 2), ["bookmark database", "upload"]);
@@ -102,12 +100,6 @@ test("migration を適用できなければ、アップロードしない", asyn
     assert.deepEqual(calls, ["bookmark database", "migrate database"]);
     assert.equal(full, OLD);
   }
-});
-
-test("main に新しい commit があれば、何もしない", async () => {
-  const { outcome, calls } = await run({ latest: false, migration: "成功" });
-  assert.equal(outcome, "outdated");
-  assert.deepEqual(calls, []);
 });
 
 test("アップロードに失敗したら、デプロイを変えずに失敗にする", async () => {
@@ -241,15 +233,21 @@ test("cf の失敗は、番号だけを表示する", async () => {
   });
 });
 
-function answer(responses: (Response | Error)[]) {
-  const requests: { url: string; override: string | null }[] = [];
+const KEY = "staging-secret-key";
+
+function answer(responses: (Response | Error)[], kind: Worker["kind"] = "api") {
+  const requests: { url: string; override: string | null; key: string | null }[] = [];
   const confirm = createConfirm({
     origin: "https://worker.secret.workers.dev",
-    worker: "worker",
+    worker: { name: "worker", kind },
+    key: KEY,
     wait,
     fetch: async (url, init) => {
-      const override = new Headers(init?.headers).get("cloudflare-workers-version-overrides");
-      requests.push({ url: String(url), override });
+      const headers = new Headers(init?.headers);
+      const override = headers.get("cloudflare-workers-version-overrides");
+      requests.push({ url: String(url), override, key: headers.get("x-lgiftm-staging-key") });
+      // 別の URL に移ると、合言葉もそこに送られる
+      assert.equal(init?.redirect, "error");
       const response = responses.length > 1 ? responses.shift()! : responses[0]!;
       if (response instanceof Error) throw response;
       return response.clone();
@@ -263,8 +261,8 @@ test("0% のバージョンはヘッダーで指定し、100% では指定しな
   await confirm({ id: NEW, commit: COMMIT }, "direct");
   await confirm({ id: NEW, commit: COMMIT }, "public");
   assert.deepEqual(requests, [
-    { url: "https://worker.secret.workers.dev/api/version", override: `worker="${NEW}"` },
-    { url: "https://worker.secret.workers.dev/api/version", override: null },
+    { url: "https://worker.secret.workers.dev/api/version", override: `worker="${NEW}"`, key: KEY },
+    { url: "https://worker.secret.workers.dev/api/version", override: null, key: KEY },
   ]);
 });
 
@@ -284,7 +282,8 @@ test("200 でも、違うバージョンか commit なら失敗にし、URL は�
     [Response.json({ id: OLD, commit: COMMIT }), /違うバージョン/],
     [Response.json({ id: NEW, commit: "" }), /commit が違う/],
     [new Response("本文"), /読み取れない/],
-    [new Error("https://worker.secret.workers.dev"), /読み取れない/],
+    [new Error(`https://worker.secret.workers.dev ${KEY}`), /読み取れない/],
+    [new Response(KEY, { status: 403 }), /HTTP 403/],
   ];
   for (const [response, expected] of cases) {
     await assert.rejects(answer([response]).confirm({ id: NEW, commit: COMMIT }, "public"), (error: Error) => {
@@ -292,6 +291,117 @@ test("200 でも、違うバージョンか commit なら失敗にし、URL は�
       assert.doesNotMatch(error.message, /secret/);
       return true;
     });
+  }
+});
+
+test("画像の Worker は、404 の応答に付いたバージョンの ID で確かめる", async () => {
+  const reply = (id: string, status = 404) => new Response(null, { status, headers: { "x-version": id } });
+  const { requests, confirm } = answer([reply(OLD), new Response(null, { status: 404 }), reply(NEW)], "image");
+  await confirm({ id: NEW, commit: COMMIT }, "direct");
+  assert.equal(requests.length, 3);
+  // 画像の ID は、小文字と数字だけ
+  assert.match(new URL(requests[0]!.url).pathname, /^\/i\/[A-Z]{26}\.gif$/);
+  assert.equal(requests[0]!.override, `worker="${NEW}"`);
+
+  for (const [response, expected] of [
+    [reply(OLD), /違うバージョン/],
+    [reply(NEW, 200), /HTTP 200/],
+    [new Response(null, { status: 403 }), /HTTP 403/],
+  ] as const) {
+    await assert.rejects(answer([response], "image").confirm({ id: NEW }, "public"), expected);
+  }
+});
+
+test("合言葉がなければ、ヘッダーを付けない", async () => {
+  let names: string[] = [];
+  const confirm = createConfirm({
+    origin: "https://example.com",
+    worker: { name: "worker", kind: "api" },
+    key: undefined,
+    wait,
+    fetch: async (_, init) => {
+      names = [...new Headers(init?.headers).keys()];
+      return Response.json({ id: NEW });
+    },
+  });
+  await confirm({ id: NEW }, "public");
+  assert.deepEqual(names, ["user-agent"]);
+});
+
+type Result = "成功" | "確認の失敗" | "取得の失敗";
+
+// latest は、main の最新かを調べるたびに返す値
+async function runAll(results: Result[], latest: boolean[] = [true]) {
+  const uploads: number[] = [];
+  const logs: string[] = [];
+  const workers = results.map((result, index): Options => ({
+    commit: COMMIT,
+    database: undefined,
+    cloudflare: {
+      async current() {
+        if (result === "取得の失敗") throw new Error(result);
+        return OLD;
+      },
+      bookmark: () => assert.fail(),
+      pending: () => assert.fail(),
+      migrate: () => assert.fail(),
+      async upload() {
+        uploads.push(index);
+        return NEW;
+      },
+      place: async () => {},
+    },
+    confirm: async ({ id }) => assert.ok(result !== "確認の失敗" || id === OLD),
+    log: (message) => logs.push(`${index}: ${message}`),
+  }));
+  const isLatest = async () => latest.shift() ?? false;
+  const outcome = await deployAll(workers, { isLatest, log: (message) => logs.push(message) }).catch(String);
+  return { outcome, uploads, logs };
+}
+
+test("順にデプロイし、できなかったところで止める", async () => {
+  for (const [results, outcome, uploads] of [
+    [["成功", "成功"], "deployed", [0, 1]],
+    [["確認の失敗", "成功"], "restored", [0]],
+    [["成功", "確認の失敗"], "restored", [0, 1]],
+    [["取得の失敗", "成功"], "Error: 取得の失敗", []],
+    [["成功", "取得の失敗"], "Error: 取得の失敗", [0]],
+  ] satisfies [Result[], string, number[]][]) {
+    const actual = await runAll(results);
+    assert.deepEqual([actual.outcome, actual.uploads], [outcome, uploads], results.join());
+  }
+  // 最初の取得で失敗しても、どの Worker かが分かる
+  assert.equal((await runAll(["成功", "取得の失敗"])).logs.at(-1), "1: デプロイを始める");
+});
+
+test("main の最新かは、始める前に 1 回だけ調べる", async () => {
+  assert.deepEqual(await runAll(["成功", "成功"], [false]), {
+    outcome: "outdated",
+    uploads: [],
+    logs: ["main に新しい commit があるので、デプロイしない"],
+  });
+  // 1 つ目をデプロイしている間に main が進んでも、2 つ目もデプロイする
+  const { outcome, uploads } = await runAll(["成功", "成功"], [true, false]);
+  assert.deepEqual([outcome, uploads], ["deployed", [0, 1]]);
+});
+
+test("確かめる送り先と合言葉を、環境と Worker の種類から選ぶ", () => {
+  const image = { kind: "image", mode: "staging", host: "image.example" } as const;
+  const api = { kind: "api", mode: "staging", host: "screen.example" } as const;
+  const env = { WORKER_ORIGIN: "https://worker.example", STAGING_KEY: KEY };
+
+  assert.deepEqual(chooseTarget(api, env), { origin: "https://worker.example", key: undefined });
+  assert.deepEqual(chooseTarget(image, env), { origin: "https://image.example", key: KEY });
+  for (const WORKER_ORIGIN of [undefined, ""]) {
+    assert.deepEqual(chooseTarget(api, { ...env, WORKER_ORIGIN }), { origin: "https://screen.example", key: KEY });
+  }
+  for (const worker of [image, api]) {
+    const { host } = worker;
+    const target = chooseTarget({ ...worker, mode: "production" }, { STAGING_KEY: KEY });
+    assert.deepEqual(target, { origin: `https://${host}`, key: undefined });
+    for (const STAGING_KEY of [undefined, ""]) {
+      assert.throws(() => chooseTarget(worker, { STAGING_KEY }), /STAGING_KEY がない/);
+    }
   }
 });
 
@@ -319,26 +429,54 @@ async function build(mode: unknown, names: string[], env?: unknown, assets?: unk
 }
 
 test("ビルドの mode と Worker の名前が、デプロイする Worker と合うときだけ進む", async () => {
-  await checkBuild(await build("staging", ["lgiftm-api-staging"]), "lgiftm-api-staging");
-  await checkBuild(await build("production", ["lgiftm-api"]), "lgiftm-api");
+  const names = async (mode: string, built: string[], api: string) =>
+    (await checkBuild(await build(mode, built), api)).map((worker) => [
+      worker.name,
+      worker.kind,
+      worker.mode,
+      worker.host,
+    ]);
+  assert.deepEqual(await names("staging", ["lgiftm-api-staging"], "lgiftm-api-staging"), [
+    ["lgiftm-api-staging", "api", "staging", "staging.lgiftm.app"],
+  ]);
+  // 画像の Worker を先にする
+  assert.deepEqual(await names("staging", ["lgiftm-api-staging", "lgiftm-img-staging"], "lgiftm-api-staging"), [
+    ["lgiftm-img-staging", "image", "staging", "img-staging.lgiftm.app"],
+    ["lgiftm-api-staging", "api", "staging", "staging.lgiftm.app"],
+  ]);
+  assert.deepEqual(await names("production", ["lgiftm-api", "lgiftm-img"], "lgiftm-api"), [
+    ["lgiftm-img", "image", "production", "img.lgiftm.app"],
+    ["lgiftm-api", "api", "production", "lgiftm.app"],
+  ]);
 
   const check = async (mode: unknown, names: string[], worker = "lgiftm-api") =>
     checkBuild(await build(mode, names), worker);
   await assert.rejects(check("staging", ["lgiftm-api-staging"]), /--mode production でビルドしていない/);
   await assert.rejects(check(undefined, ["lgiftm-api"]), /--mode production でビルドしていない/);
-  await assert.rejects(check("production", ["lgiftm-api-staging"]), /名前が lgiftm-api ではない/);
-  await assert.rejects(check("production", []), /1 つではない/);
-  await assert.rejects(check("production", ["lgiftm-api", "other"]), /1 つではない/);
+  await assert.rejects(check("production", ["lgiftm-api-staging"]), /lgiftm-api と lgiftm-img ではない/);
+  for (const built of [
+    [],
+    ["lgiftm-img"],
+    ["lgiftm-api", "other"],
+    ["lgiftm-api", "lgiftm-img-staging"],
+    ["lgiftm-api", "lgiftm-api"],
+    ["lgiftm-api", "lgiftm-img", "other"],
+  ]) {
+    await assert.rejects(check("production", built), /lgiftm-api と lgiftm-img ではない/, built.join());
+  }
   await assert.rejects(check("production", ["other"], "other"), /デプロイできる Worker ではない/);
   await assert.rejects(checkBuild(join(tmpdir(), "no-such-build"), "lgiftm-api"), /読み取れない/);
 });
 
 test("必須の項目がない binding と、一覧にない種類の binding を断る", async () => {
-  const check = async (env: unknown) => checkBuild(await build("production", ["lgiftm-api"], env), "lgiftm-api");
+  const check = async (env: unknown, names = ["lgiftm-api"]) =>
+    (await checkBuild(await build("production", names, env), "lgiftm-api")).at(-1)?.database;
   const VERSION = { type: "version-metadata" };
   const DB = { type: "d1", id: OLD };
   assert.equal(await check({ VERSION, DB, IMAGES: { type: "r2", name: "images" } }), OLD);
   assert.equal(await check({ VERSION }), undefined);
+  // 画像の Worker は、D1 を使わない
+  await assert.rejects(check({ DB }, ["lgiftm-api", "lgiftm-img"]), /使ってよい種類の binding ではない: DB/);
   await assert.rejects(check({ DB, OTHER: { type: "d1", id: NEW } }), /2 つ以上ある/);
 
   await assert.rejects(check({ VERSION, DB: { type: "d1", name: "database" } }), /id がない: DB/);

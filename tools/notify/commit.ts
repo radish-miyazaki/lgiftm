@@ -5,7 +5,7 @@ import type { Api } from "../check-vulnerabilities/api.ts";
 export type Commit = { sha: string; pull: number | "なし" | undefined; mechanisms: string[] | undefined };
 
 const MECHANISM =
-  /^(?:\.github\/|tools\/|(?:mise\.(?:toml|lock)|package\.json|pnpm-workspace\.yaml|(?:cloudflare|vite)\.config\.ts)$)/;
+  /^(?:\.github\/|tools\/|(?:mise\.(?:toml|lock)|package\.json|pnpm-workspace\.yaml|(?:cloudflare|vite)\.config\.ts|hosts\.ts)$)/;
 // 比較の API が返すファイルは、300 個まで
 const MAX_FILES = 300;
 

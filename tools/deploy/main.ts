@@ -4,11 +4,11 @@ import { appendFile, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { createApi } from "../check-vulnerabilities/api.ts";
+import { type Api, createApi } from "../check-vulnerabilities/api.ts";
 import { checkBuild } from "./build.ts";
 import { createCloudflare, type Run } from "./cf.ts";
-import { createConfirm } from "./confirm.ts";
-import { deploy, type Options } from "./deploy.ts";
+import { chooseTarget, createConfirm } from "./confirm.ts";
+import { deployAll, type Options } from "./deploy.ts";
 
 const STAGING = "lgiftm-api-staging";
 const ROOT = join(import.meta.dirname, "../..");
@@ -51,9 +51,13 @@ function createRun(directory: string): Run {
   };
 }
 
-// 戻す練習のために、100% にした後の確認を失敗させる。staging だけで使える
-function rehearse(confirm: Options["confirm"], worker: string): Options["confirm"] {
-  if (worker !== STAGING) throw new Error("わざと失敗させる指定は、staging だけで使える");
+async function readMain(api: Api, repository: string): Promise<unknown> {
+  const main = await api.get(`https://api.github.com/repos/${repository}/commits/main`);
+  return typeof main === "object" && main !== null && "sha" in main ? main.sha : undefined;
+}
+
+// 戻す練習のために、100% にした後の確認を失敗させる
+function rehearse(confirm: Options["confirm"]): Options["confirm"] {
   return async (expected, how) => {
     await confirm(expected, how);
     if (how === "public" && expected.commit !== undefined) throw new Error("練習のために失敗させた");
@@ -61,25 +65,29 @@ function rehearse(confirm: Options["confirm"], worker: string): Options["confirm
 }
 
 try {
-  const worker = read("WORKER");
+  const environment = read("WORKER");
   const repository = read("GITHUB_REPOSITORY");
   const commit = read("GITHUB_SHA");
+  const isRehearsal = process.env["REHEARSE_FAILURE"] === "true";
+  if (isRehearsal && environment !== STAGING) throw new Error("わざと失敗させる指定は、staging だけで使える");
   const api = createApi({ fetch, token: process.env["GITHUB_TOKEN"], wait: setTimeout });
-  const normal = createConfirm({ origin: read("WORKER_ORIGIN"), worker, fetch, wait: setTimeout });
-  const confirm = process.env["REHEARSE_FAILURE"] === "true" ? rehearse(normal, worker) : normal;
-  const database = await checkBuild(join(ROOT, ".cloudflare/output/v1"), worker);
   const run = createRun(await mkdtemp(join(tmpdir(), "deploy-")));
-  const outcome = await deploy({
-    commit,
-    database,
-    cloudflare: createCloudflare(worker, run),
-    confirm,
-    async isLatest() {
-      const main = await api.get(`https://api.github.com/repos/${repository}/commits/main`);
-      return typeof main === "object" && main !== null && "sha" in main && main.sha === commit;
-    },
-    log: console.log,
-  });
+
+  const workers = await checkBuild(join(ROOT, ".cloudflare/output/v1"), environment);
+  const outcome = await deployAll(
+    workers.map((worker) => {
+      const isApi = worker.kind === "api";
+      const confirm = createConfirm({ ...chooseTarget(worker, process.env), worker, fetch, wait: setTimeout });
+      return {
+        commit,
+        database: worker.database,
+        cloudflare: createCloudflare(worker.name, run),
+        confirm: isRehearsal && isApi ? rehearse(confirm) : confirm,
+        log: (message) => console.log(`${worker.name}: ${message}`),
+      };
+    }),
+    { isLatest: async () => (await readMain(api, repository)) === commit, log: console.log },
+  );
   if (process.env["GITHUB_OUTPUT"]) await appendFile(process.env["GITHUB_OUTPUT"], `outcome=${outcome}\n`);
   if (outcome === "restored" || outcome === "restore-failed") process.exitCode = 1;
 } catch (error) {

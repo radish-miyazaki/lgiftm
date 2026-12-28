@@ -1,21 +1,32 @@
-// cf build の結果が、デプロイしようとしている Worker のもので、binding に必須の項目があるか、
+// cf build の結果が、デプロイしようとしている環境のもので、binding に必須の項目があるか、
 // 静的アセットを使うなら画面が入っているかを確かめる。
 import { access, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { PRODUCTION, STAGING } from "../../hosts.ts";
 import { parse } from "./cf.ts";
 
-// cf build --mode に渡す値と、そのときの Worker の名前
-const MODES = new Map([
-  ["lgiftm-api-staging", "staging"],
-  ["lgiftm-api", "production"],
+type Environment = { image: string; mode: "staging" | "production"; hosts: typeof STAGING };
+// API の Worker の名前と、同じ環境の画像の Worker の名前、cf build --mode に渡す値、ホスト名
+const ENVIRONMENTS = new Map<string, Environment>([
+  ["lgiftm-api-staging", { image: "lgiftm-img-staging", mode: "staging", hosts: STAGING }],
+  ["lgiftm-api", { image: "lgiftm-img", mode: "production", hosts: PRODUCTION }],
 ]);
 
+export type Worker = {
+  name: string;
+  kind: "image" | "api";
+  mode: Environment["mode"];
+  host: string;
+  // 使う D1 の ID
+  database: string | undefined;
+};
+
 // 使ってよい binding の種類と、必須の項目
-const BINDINGS = new Map<unknown, string | undefined>([
+const IMAGE_BINDINGS = new Map<unknown, string | undefined>([
   ["version-metadata", undefined],
-  ["d1", "id"],
   ["r2", "name"],
 ]);
+const API_BINDINGS = new Map([...IMAGE_BINDINGS, ["d1", "id"]]);
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
@@ -26,14 +37,14 @@ async function readObject(path: string): Promise<Record<string, unknown>> {
 }
 
 // 使う D1 の ID を返す
-function checkBindings(env: unknown): string | undefined {
+function checkBindings(env: unknown, allowed: typeof IMAGE_BINDINGS): string | undefined {
   if (env === undefined) return undefined;
   if (!isObject(env)) throw new Error("binding を読み取れない");
   const databases: string[] = [];
   for (const [name, binding] of Object.entries(env)) {
     const type = isObject(binding) ? binding["type"] : undefined;
-    if (!isObject(binding) || !BINDINGS.has(type)) throw new Error(`使ってよい種類の binding ではない: ${name}`);
-    const required = BINDINGS.get(type);
+    if (!isObject(binding) || !allowed.has(type)) throw new Error(`使ってよい種類の binding ではない: ${name}`);
+    const required = allowed.get(type);
     if (required && !binding[required]) throw new Error(`binding に ${required} がない: ${name}`);
     if (type === "d1") databases.push(String(binding["id"]));
   }
@@ -42,26 +53,34 @@ function checkBindings(env: unknown): string | undefined {
   return databases[0];
 }
 
-// 使う D1 の ID を返す
-export async function checkBuild(output: string, worker: string): Promise<string | undefined> {
-  const expected = MODES.get(worker);
-  if (!expected) throw new Error(`デプロイできる Worker ではない: ${worker}`);
-
-  const { buildContext } = await readObject(join(output, "config.json"));
-  const mode = isObject(buildContext) ? buildContext["mode"] : undefined;
-  if (mode !== expected) throw new Error(`--mode ${expected} でビルドしていない`);
-
-  const workers = await readdir(join(output, "workers")).catch(() => []);
-  if (workers.length !== 1) throw new Error("ビルドした Worker が 1 つではない");
-  const directory = join(output, "workers", workers[0]!);
+async function readWorker(directory: string, { image, mode, hosts }: Environment): Promise<Worker> {
   const { name, env, assets } = await readObject(join(directory, "worker.config.json"));
-  if (name !== worker) throw new Error(`ビルドした Worker の名前が ${worker} ではない`);
-  const database = checkBindings(env);
+  const kind = name === image ? "image" : "api";
+  const database = checkBindings(env, kind === "image" ? IMAGE_BINDINGS : API_BINDINGS);
   // 入口の index.html がないと、cf build は画面のビルドを省いて成功する
   for (const file of assets === undefined ? [] : ["index.html", "_headers"]) {
     await access(join(directory, "assets", file)).catch(() => {
       throw new Error(`静的アセットに ${file} がない`);
     });
   }
-  return database;
+  return { name: String(name), kind, mode, host: kind === "image" ? hosts.image : hosts.screen, database };
+}
+
+// ビルドした Worker を、デプロイする順に返す。API が返す画像の URL を先に使えるように、画像の Worker を先にする
+export async function checkBuild(output: string, api: string): Promise<Worker[]> {
+  const environment = ENVIRONMENTS.get(api);
+  if (!environment) throw new Error(`デプロイできる Worker ではない: ${api}`);
+
+  const { buildContext } = await readObject(join(output, "config.json"));
+  const mode = isObject(buildContext) ? buildContext["mode"] : undefined;
+  if (mode !== environment.mode) throw new Error(`--mode ${environment.mode} でビルドしていない`);
+
+  const folders = await readdir(join(output, "workers")).catch(() => []);
+  const workers = await Promise.all(folders.map((folder) => readWorker(join(output, "workers", folder), environment)));
+  const names = workers.map(({ name }) => name).sort();
+  // 画像の Worker を足すまでは、API の Worker だけでもよい
+  if (names.join() !== api && names.join() !== [api, environment.image].sort().join()) {
+    throw new Error(`ビルドした Worker が、${api} と ${environment.image} ではない`);
+  }
+  return workers.sort((a, b) => Number(a.kind === "api") - Number(b.kind === "api"));
 }

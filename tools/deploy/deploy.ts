@@ -23,7 +23,6 @@ export type Options = {
   cloudflare: Cloudflare;
   // 指定したバージョンが応答するまで待つ。direct のときは、割合に関係なくそのバージョンを呼ぶ
   confirm: (expected: { id: string; commit?: string }, how: "direct" | "public") => Promise<void>;
-  isLatest: () => Promise<boolean>;
   log: (message: string) => void;
 };
 
@@ -40,11 +39,8 @@ async function migrate(cloudflare: Cloudflare, database: string, log: Options["l
   if ((await cloudflare.pending(database)).length > 0) throw new Error("適用していない migration が残っている");
 }
 
-export async function deploy({ commit, database, cloudflare, confirm, isLatest, log }: Options): Promise<Outcome> {
-  if (!(await isLatest())) {
-    log("main に新しい commit があるので、デプロイしない");
-    return "outdated";
-  }
+export async function deploy({ commit, database, cloudflare, confirm, log }: Options): Promise<Outcome> {
+  log("デプロイを始める");
   const previous = await cloudflare.current();
   log(`いまのバージョン: ${previous}`);
   // ここから upload までの失敗では、いまのバージョンが動き続ける
@@ -77,4 +73,22 @@ export async function deploy({ commit, database, cloudflare, confirm, isLatest, 
     log(`前のバージョンに戻せなかった。手で戻す必要がある: ${describe(error)}`);
     return "restore-failed";
   }
+}
+
+// 順にデプロイし、できなかったところで止める。前の Worker は、新しいバージョンのまま残す。
+// 途中で main が進んでも、片方だけが古くならないように、始めたら全部をデプロイする
+export async function deployAll(
+  workers: Options[],
+  { isLatest, log }: { isLatest: () => Promise<boolean>; log: Options["log"] },
+): Promise<Outcome> {
+  if (!(await isLatest())) {
+    log("main に新しい commit があるので、デプロイしない");
+    return "outdated";
+  }
+  let outcome: Outcome = "deployed";
+  for (const options of workers) {
+    outcome = await deploy(options);
+    if (outcome !== "deployed") break;
+  }
+  return outcome;
 }
