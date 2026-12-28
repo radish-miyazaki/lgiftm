@@ -7,12 +7,19 @@ export type Share = { id: string; percentage: number };
 export type Cloudflare = {
   // 100% でデプロイしているバージョン
   current: () => Promise<string>;
+  // D1 をいまの状態に戻すときに使う値
+  bookmark: (database: string) => Promise<string>;
+  // まだ適用していない migration の名前
+  pending: (database: string) => Promise<string[]>;
+  migrate: (database: string) => Promise<void>;
   upload: (commit: string) => Promise<string>;
   place: (shares: Share[]) => Promise<void>;
 };
 
 export type Options = {
   commit: string;
+  // Worker が使う D1 の ID
+  database: string | undefined;
   cloudflare: Cloudflare;
   // 指定したバージョンが応答するまで待つ。direct のときは、割合に関係なくそのバージョンを呼ぶ
   confirm: (expected: { id: string; commit?: string }, how: "direct" | "public") => Promise<void>;
@@ -22,14 +29,26 @@ export type Options = {
 
 const describe = (error: unknown): string => (error instanceof Error ? error.message : "原因が分からない");
 
-export async function deploy({ commit, cloudflare, confirm, isLatest, log }: Options): Promise<Outcome> {
+// 前のバージョンでも動く変更だけをチェックで通しているので、前のバージョンに戻すときも、適用した migration は戻さない
+async function migrate(cloudflare: Cloudflare, database: string, log: Options["log"]): Promise<void> {
+  log(`D1 の復元地点: ${await cloudflare.bookmark(database)}`);
+  const names = await cloudflare.pending(database);
+  if (names.length === 0) return;
+  log(`適用する migration: ${names.join("、")}`);
+  await cloudflare.migrate(database);
+  // cf は、適用しなかったときも成功で終わることがある
+  if ((await cloudflare.pending(database)).length > 0) throw new Error("適用していない migration が残っている");
+}
+
+export async function deploy({ commit, database, cloudflare, confirm, isLatest, log }: Options): Promise<Outcome> {
   if (!(await isLatest())) {
     log("main に新しい commit があるので、デプロイしない");
     return "outdated";
   }
   const previous = await cloudflare.current();
   log(`いまのバージョン: ${previous}`);
-  // ここまでの失敗では、デプロイは何も変わっていない
+  // ここから upload までの失敗では、いまのバージョンが動き続ける
+  if (database) await migrate(cloudflare, database, log);
   const id = await cloudflare.upload(commit);
   log(`アップロードしたバージョン: ${id}`);
 
