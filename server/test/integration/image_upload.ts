@@ -30,6 +30,15 @@ const gif = (delay: number) =>
     ...[0x21, 0xf9, 4, 4, delay, 0, 0, 0, 0x2c, 0, 0, 0, 0, 16, 0, 16, 0, 0, 2, 2, 0x4c, 1, 0, 0x3b],
   );
 
+// Miniflare が Node に返すストリームは、checkRange が使う BYOB で読めないので、読めるストリームに移す
+const readable: Parameters<typeof checkRange>[0] = {
+  async get(key, options) {
+    const image: Awaited<ReturnType<typeof readable.get>> = await uploads.get(key, options);
+    if (!image?.body) return image;
+    return { version: image.version, body: new Blob([await new Response(image.body).arrayBuffer()]).stream() };
+  },
+};
+
 const store = (key: string, bytes: Uint8Array<ArrayBuffer>) =>
   storeGif({
     body: new Blob([bytes]).stream(),
@@ -42,7 +51,7 @@ const store = (key: string, bytes: Uint8Array<ArrayBuffer>) =>
     },
     images,
     steps: {
-      checkRange: (image, progress) => checkRange(uploads, image, progress),
+      checkRange: (image, progress) => checkRange(readable, image, progress),
       publish: (image) => publish(uploads, images, image),
     },
   });
