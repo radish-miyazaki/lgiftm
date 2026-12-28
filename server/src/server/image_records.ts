@@ -1,6 +1,7 @@
 // 画像の行を、D1 で読み書きする。日時はどれも、1970 年からの秒数（UTC）。
 // 後の migration で列が増えても動くように、表を 2 つ以上使う文では、列に表の名前を付ける。
 import { type Result, Result$Error, Result$Ok } from "../gleam.mjs";
+import { type Database, run } from "./database.ts";
 import {
   refuse,
   refuse_run,
@@ -10,16 +11,6 @@ import {
   resume,
   type RunError$,
 } from "./publication.mjs";
-
-type Value = string | number;
-type Row = Record<string, unknown>;
-type Statement = { bind(...values: Value[]): Statement };
-// D1Database のうち、使うものだけ
-export type Database = {
-  prepare(sql: string): Statement;
-  // 1 つの取引として実行し、失敗したら全部を取り消す
-  batch(statements: Statement[]): Promise<{ results: Row[] }[]>;
-};
 
 // 1 回の発行で、R2 に置く回数
 const PUTS_PER_RUN = 2;
@@ -32,11 +23,6 @@ const DELETE_WAIT_SECONDS = 60 * 60;
 
 // 日時を、日本時間の日付にする
 const toDay = (parameter: string) => `date(${parameter}, 'unixepoch', '+9 hours')`;
-
-async function run(database: Database, sql: string, ...values: Value[]): Promise<Row[]> {
-  const [result] = await database.batch([database.prepare(sql).bind(...values)]);
-  return result?.results ?? [];
-}
 
 export type Request = { id: string; accountId: number; requestKey: string; phrase: string; bytes: number; now: number };
 

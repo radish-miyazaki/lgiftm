@@ -1,11 +1,9 @@
 // 接続するデータベースは backend で選ぶ。
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { test } from "node:test";
 import { type Result, Result$Error$0, Result$isOk, Result$Ok$0 } from "../../build/dev/javascript/server/gleam.mjs";
+import type { Database } from "../../build/dev/javascript/server/server/database.ts";
 import {
-  type Database,
   endRun,
   finishDeleting,
   publish,
@@ -15,12 +13,11 @@ import {
   startDeleting,
   startRun,
 } from "../../build/dev/javascript/server/server/image_records.ts";
-import { backend } from "./backend.ts";
+import { backend, migrate } from "./backend.ts";
 
 // 本物の D1 も渡せることを、型で確かめる
 export const accept = (database: D1Database): Database => database;
 
-const MIGRATIONS = join(import.meta.dirname, "../../migrations");
 // 日本時間の 2026-01-31 23:00
 const NOW = Date.UTC(2026, 0, 31, 14) / 1000;
 const HOUR = 60 * 60;
@@ -34,11 +31,7 @@ async function create() {
   const all = async (sql: string) => (await database.batch([database.prepare(sql)]))[0]!.results;
   const values = async (sql: string) => (await all(sql)).map((row) => Object.values(row));
 
-  // D1 は、1 回に 1 つの文だけを受け取る
-  for (const name of readdirSync(MIGRATIONS).sort()) {
-    const statements = readFileSync(join(MIGRATIONS, name), "utf8").split(/;\n/);
-    await exec(...statements.filter((sql) => sql.trim() !== ""));
-  }
+  await migrate(database);
   await exec(
     `INSERT INTO accounts (id, is_allowed) VALUES (${ACCOUNT}, 1), (${OTHER}, 0)`,
     "INSERT INTO settings (id, daily_image_limit, total_bytes_limit) VALUES (1, 2, 100)",
