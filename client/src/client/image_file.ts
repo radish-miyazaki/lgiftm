@@ -1,5 +1,6 @@
 // 開いたファイルの種類と大きさを、中身から調べる。画素は展開しない。
-import { type Gif, type GifError, read } from "./gif_reader.ts";
+import { type Gif, type GifError, read } from "./gif/gif_reader.ts";
+import type { Reason } from "./platform/player.ts";
 
 export type ImageFileLimits = {
   gif: { pixels: number; frames: number };
@@ -8,7 +9,6 @@ export type ImageFileLimits = {
   aspectRatio: number;
 };
 
-export type Reason = "unsupported" | "broken" | "too-many-pixels" | "too-many-frames" | "too-narrow";
 type Size = { width: number; height: number };
 export type ImageFile =
   { kind: "gif"; gif: Gif } | { kind: "still"; width: number; height: number } | { kind: "failed"; reason: Reason };

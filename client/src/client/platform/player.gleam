@@ -1,6 +1,6 @@
 //// 画像を開いてコマをプレビューに出し、文字を載せた GIF を作る
 
-import client/source.{type OpenError}
+import client/platform/open_error.{type OpenError}
 import lustre/effect.{type Effect}
 
 @external(javascript, "./player_ffi.ts", "PickedFile")

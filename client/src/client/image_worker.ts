@@ -1,26 +1,12 @@
 // Web Worker の入口。開いた画像を調べて、頼まれたコマを表示する大きさに縮めて返すか、文字を載せた GIF を作る。
-import { drawCaption } from "./caption.ts";
-import { createFrames } from "./frames.ts";
-import { compose, type Gif } from "./gif_reader.ts";
-import { type Picture, write } from "./gif_writer.ts";
-import { type ImageFileLimits, inspect, type Reason } from "./image_file.ts";
+import { createFrames } from "./gif/frames.ts";
+import { compose, type Gif } from "./gif/gif_reader.ts";
+import { type Picture, write } from "./gif/gif_writer.ts";
+import { type ImageFileLimits, inspect } from "./image_file.ts";
 import { fit_preview } from "./output.mjs";
+import { drawCaption } from "./platform/caption.ts";
+import type { Request, Response } from "./platform/player.ts";
 import { max_aspect_ratio, max_gif_frames, max_gif_pixels, max_still_pixels } from "./source.mjs";
-
-export type Request =
-  | { kind: "open"; file: Blob }
-  | { kind: "frame"; id: number; index: number }
-  // delays は、書き出すコマの時間（1/100 秒）
-  | { kind: "export"; file: Blob; delays: number[] };
-export type Response =
-  // delays は、ファイルに書かれたコマの時間（1/100 秒）。静止画では空
-  | { kind: "opened"; delays: number[]; picture: ImageBitmap }
-  | { kind: "failed"; reason: Reason }
-  | { kind: "frame"; id: number; picture: ImageBitmap }
-  | { kind: "frame-failed"; id: number }
-  // parts をつなげると、1 つの GIF になる
-  | { kind: "exported"; parts: Uint8Array<ArrayBuffer>[] }
-  | { kind: "export-failed" };
 
 const LIMITS: ImageFileLimits = {
   gif: { pixels: max_gif_pixels, frames: max_gif_frames },

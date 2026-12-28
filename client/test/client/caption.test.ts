@@ -1,7 +1,7 @@
 // 文字の大きさに比例した幅と高さを返す偽の Canvas に描き、描いた範囲を調べる。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Context, drawCaption } from "../../build/dev/javascript/client/client/caption.ts";
+import { type Context, drawCaption } from "../../build/dev/javascript/client/client/platform/caption.ts";
 
 // 100px の文字の、描き始めの位置から上下左右の端までの長さ
 type Extent = { left: number; right: number; top: number; bottom: number };

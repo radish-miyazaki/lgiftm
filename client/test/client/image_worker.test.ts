@@ -1,8 +1,8 @@
 // Web Worker の入口を、大きさだけを持つ偽の Canvas で動かす。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compose, read } from "../../build/dev/javascript/client/client/gif_reader.ts";
-import type { Request, Response } from "../../build/dev/javascript/client/client/image_worker.ts";
+import { compose, read } from "../../build/dev/javascript/client/client/gif/gif_reader.ts";
+import type { Request, Response } from "../../build/dev/javascript/client/client/platform/player.ts";
 
 type FakeImage = { width: number; height: number };
 const responses: Response[] = [];

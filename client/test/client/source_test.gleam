@@ -1,15 +1,16 @@
+import client/platform/open_error
 import client/source
 
 pub fn check_file_size_test() {
   let limit = source.max_file_bytes
   assert source.check_file_size(limit) == Ok(Nil)
-  assert source.check_file_size(limit + 1) == Error(source.TooManyBytes)
+  assert source.check_file_size(limit + 1) == Error(open_error.TooManyBytes)
 }
 
 pub fn describe_error_shows_limit_test() {
-  assert source.describe_error(source.TooManyBytes)
+  assert source.describe_error(open_error.TooManyBytes)
     == "ファイルが大きすぎます。30MB までの画像を選んでください。"
-  assert source.describe_error(source.TooManyPixels)
+  assert source.describe_error(open_error.TooManyPixels)
     == "画像の縦と横が大きすぎます。GIF は 400 万画素、静止画は 5000 万画素まで開けます。"
 }
 

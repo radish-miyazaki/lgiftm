@@ -1,8 +1,12 @@
 // Web Worker と時計の代わりに、呼び出しを記録する偽物を使う。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Request, Response } from "../../build/dev/javascript/client/client/image_worker.ts";
-import { createPlayer, type WorkerLike } from "../../build/dev/javascript/client/client/player.ts";
+import {
+  createPlayer,
+  type Request,
+  type Response,
+  type WorkerLike,
+} from "../../build/dev/javascript/client/client/platform/player.ts";
 
 class FakePicture implements ImageBitmap {
   readonly width = 1;
