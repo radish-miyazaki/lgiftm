@@ -59,6 +59,9 @@ pub fn describe_error(error: OpenError) -> String {
   }
 }
 
+/// 静止画から作る GIF の長さ（1/100 秒）
+pub const still_length = 240
+
 pub opaque type Animation {
   Animation(delays: List(Int))
 }
@@ -77,6 +80,11 @@ fn read_delay(delay: Int) -> Int {
     True -> 10
     False -> delay
   }
+}
+
+/// コマごとの時間（1/100 秒）
+pub fn delays(animation: Animation) -> List(Int) {
+  animation.delays
 }
 
 pub fn next_frame(animation: Animation, index: Int) -> Int {

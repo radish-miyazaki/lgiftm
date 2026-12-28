@@ -25,11 +25,12 @@ const TIMEOUT = 10_000;
 const MAX_LAG = 100;
 
 export function createPlayer({ createWorker, draw, now, schedule }: Options) {
-  let shown: WorkerLike | undefined;
+  let shown: { worker: WorkerLike; file: Blob } | undefined;
   // 出しているコマが始まった時刻
   let startedAt = 0;
   let cancelOpening = () => {};
   let cancelShowing = () => {};
+  let cancelExporting = () => {};
   let lastId = 0;
 
   function show(picture: ImageBitmap, dueAt: number) {
@@ -46,13 +47,13 @@ export function createPlayer({ createWorker, draw, now, schedule }: Options) {
     const cancelTimeout = schedule(() => finish({ kind: "too-slow" }), TIMEOUT);
     cancelOpening = () => {
       cancelTimeout();
-      if (worker !== shown) worker.terminate();
+      if (worker !== shown?.worker) worker.terminate();
     };
     const finish = (result: OpenResult) => {
       if (result.kind === "opened") {
         cancelShowing();
-        shown?.terminate();
-        shown = worker;
+        shown?.worker.terminate();
+        shown = { worker, file };
         show(result.picture, now());
       }
       cancelOpening();
@@ -68,8 +69,8 @@ export function createPlayer({ createWorker, draw, now, schedule }: Options) {
   // 前のコマが始まってから wait ミリ秒たったら、コマを出す。後から呼ぶと、前に頼んだ分は取り消す
   function showFrame(index: number, wait: number, onResult: (isShown: boolean) => void) {
     cancelShowing();
-    const worker = shown;
-    if (!worker) return;
+    if (!shown) return;
+    const { worker } = shown;
     const id = ++lastId;
     let cancelTimer = schedule(() => finish(false), TIMEOUT);
     cancelShowing = () => {
@@ -101,10 +102,31 @@ export function createPlayer({ createWorker, draw, now, schedule }: Options) {
     worker.postMessage({ kind: "frame", id, index });
   }
 
+  // 出している画像に文字を載せた GIF を作る。delays は、コマの時間（1/100 秒）。作れなければ、undefined を渡す。
+  // 作っている間も再生できるように、別の Worker を使う。後から呼ぶと、前に頼んだ分は取り消す
+  function exportGif(delays: number[], onResult: (parts: Uint8Array<ArrayBuffer>[] | undefined) => void) {
+    cancelExporting();
+    if (!shown) return;
+    const worker = createWorker();
+    cancelExporting = () => worker.terminate();
+    const finish = (parts?: Uint8Array<ArrayBuffer>[]) => {
+      worker.terminate();
+      onResult(parts);
+    };
+    worker.onmessage = ({ data }) => {
+      if (data.kind === "exported") finish(data.parts);
+      if (data.kind === "export-failed") finish();
+    };
+    worker.onerror = () => finish();
+    worker.postMessage({ kind: "export", file: shown.file, delays });
+  }
+
   return {
     open,
     showFrame,
+    exportGif,
     cancelOpening: () => cancelOpening(),
     cancelShowing: () => cancelShowing(),
+    cancelExporting: () => cancelExporting(),
   };
 }

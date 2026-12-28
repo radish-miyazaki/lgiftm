@@ -1,4 +1,4 @@
-//// 画像を開き、コマをプレビューに出す
+//// 画像を開いてコマをプレビューに出し、文字を載せた GIF を作る
 
 import client/source.{type OpenError}
 import lustre/effect.{type Effect}
@@ -50,6 +50,26 @@ pub fn cancel_showing() -> Effect(message) {
   do_cancel_showing()
 }
 
+/// 出している画像に文字を載せた GIF を作り、ダウンロードできる URL と、容量（バイト）を渡す。
+/// delays は、コマの時間（1/100 秒）。URL は、次の GIF を作るまで使える
+pub fn export_gif(
+  delays: List(Int),
+  on_exported on_exported: fn(String, Int) -> message,
+  on_failed on_failed: message,
+) -> Effect(message) {
+  use dispatch <- effect.from
+  do_export_gif(
+    delays,
+    fn(url, bytes) { dispatch(on_exported(url, bytes)) },
+    fn() { dispatch(on_failed) },
+  )
+}
+
+pub fn cancel_exporting() -> Effect(message) {
+  use _ <- effect.from
+  do_cancel_exporting()
+}
+
 @external(javascript, "./player_ffi.ts", "fileName")
 pub fn file_name(file: PickedFile) -> String
 
@@ -88,3 +108,15 @@ pub fn do_show_frame(
 @external(javascript, "./player_ffi.ts", "cancelShowing")
 @internal
 pub fn do_cancel_showing() -> Nil
+
+@external(javascript, "./player_ffi.ts", "exportGif")
+@internal
+pub fn do_export_gif(
+  delays: List(Int),
+  on_exported: fn(String, Int) -> Nil,
+  on_failed: fn() -> Nil,
+) -> Nil
+
+@external(javascript, "./player_ffi.ts", "cancelExporting")
+@internal
+pub fn do_cancel_exporting() -> Nil

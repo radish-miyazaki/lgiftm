@@ -46,6 +46,12 @@ class FakeWorker implements WorkerLike {
   }
 }
 
+function fileOf(worker?: FakeWorker) {
+  const request = worker?.requests[0];
+  assert.ok(request && request.kind !== "frame");
+  return request.file;
+}
+
 function create() {
   const workers: FakeWorker[] = [];
   const drawn: string[] = [];
@@ -90,6 +96,8 @@ function create() {
       ),
     showFrame: (index: number, wait: number) =>
       player.showFrame(index, wait, (isShown) => results.push(`${index} ${isShown}`)),
+    exportGif: () => player.exportGif([5], (parts) => results.push(`exported ${parts?.length}`)),
+    cancelExporting: player.cancelExporting,
     cancelOpening: player.cancelOpening,
     cancelShowing: player.cancelShowing,
   };
@@ -258,4 +266,47 @@ test("別の画像を開くと、描くのを待っていた前の画像のコ�
       ["a opened", "b opened"],
     ],
   );
+});
+
+test("出している画像のファイルを、別の Worker に渡して書き出す", () => {
+  const { open, exportGif, showFrame, workers, drawn, results, advance } = create();
+  exportGif();
+  assert.equal(workers.length, 0);
+  open("a");
+  workers[0]!.answer("a0");
+  exportGif();
+  assert.deepEqual(workers[1]!.requests, [{ kind: "export", file: new Blob(), delays: [5] }]);
+  assert.equal(fileOf(workers[1]), fileOf(workers[0]));
+  // 書き出している間も再生でき、時間がかかっても待つ
+  showFrame(1, 100);
+  workers[0]!.answer("a1");
+  advance(60_000);
+  assert.deepEqual(drawn, ["a0", "a1"]);
+  workers[1]!.respond({ kind: "exported", parts: [new Uint8Array(1), new Uint8Array(1)] });
+  assert.deepEqual(results, ["a opened", "1 true", "exported 2"]);
+  assert.deepEqual([workers[0]!.isTerminated, workers[1]!.isTerminated], [false, true]);
+
+  open("b");
+  workers[2]!.answer("b0");
+  exportGif();
+  assert.notEqual(fileOf(workers[2]), fileOf(workers[0]));
+  assert.equal(fileOf(workers[3]), fileOf(workers[2]));
+});
+
+test("書き出しの失敗を返し、取り消すか、もう一度頼むと、前の分をやめる", () => {
+  const { open, exportGif, cancelExporting, workers, results } = create();
+  open("a");
+  workers[0]!.answer("a0");
+  exportGif();
+  workers[1]!.respond({ kind: "export-failed" });
+  exportGif();
+  workers[2]!.fail();
+  assert.deepEqual(results, ["a opened", "exported undefined", "exported undefined"]);
+  exportGif();
+  exportGif();
+  assert.equal(workers[3]!.isTerminated, true);
+  assert.equal(workers[4]!.isTerminated, false);
+  cancelExporting();
+  assert.equal(workers[4]!.isTerminated, true);
+  assert.equal(results.length, 3);
 });

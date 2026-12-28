@@ -59,6 +59,7 @@ footer.bar {
 }
 
 .picker,
+.notice a,
 button {
   display: inline-flex;
   align-items: center;
@@ -89,9 +90,28 @@ h1,
 }
 
 .picker:focus-within,
+a:focus-visible,
 button:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: -2px;
+}
+
+.export {
+  justify-self: end;
+  padding: 0 1rem;
+  color: #111;
+  background: var(--text);
+  font-weight: 700;
+}
+
+.export:focus-visible {
+  outline-offset: 2px;
+}
+
+.export:disabled {
+  color: var(--muted);
+  background: var(--line);
+  cursor: default;
 }
 
 svg {
@@ -152,6 +172,7 @@ svg {
   overflow-wrap: anywhere;
 }
 
+.notice a,
 .notice button {
   flex: none;
   text-decoration: underline;
