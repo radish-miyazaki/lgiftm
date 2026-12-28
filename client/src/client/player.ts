@@ -1,0 +1,110 @@
+// Web Worker とのやり取りと、コマを出す時刻の管理。
+import type { Request, Response } from "./image_worker.ts";
+
+type OpenResult = Extract<Response, { kind: "opened" | "failed" }> | { kind: "too-slow" } | { kind: "worker-failed" };
+
+// Worker のうち、使うものだけ
+export type WorkerLike = {
+  postMessage(request: Request): void;
+  terminate(): void;
+  onmessage: ((event: MessageEvent<Response>) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+};
+
+type Options = {
+  createWorker: () => WorkerLike;
+  draw: (picture: ImageBitmap) => void;
+  now: () => number;
+  // 呼ぶと取り消せる関数を返す
+  schedule: (callback: () => void, milliseconds: number) => () => void;
+};
+
+// 返事が来ないときに、あきらめるまでの時間
+const TIMEOUT = 10_000;
+// コマがこれより遅れたら、追いつこうとせずに、その時刻から続ける
+const MAX_LAG = 100;
+
+export function createPlayer({ createWorker, draw, now, schedule }: Options) {
+  let shown: WorkerLike | undefined;
+  // 出しているコマが始まった時刻
+  let startedAt = 0;
+  let cancelOpening = () => {};
+  let cancelShowing = () => {};
+  let lastId = 0;
+
+  function show(picture: ImageBitmap, dueAt: number) {
+    draw(picture);
+    picture.close();
+    // タイマーの小さな遅れが積もらないように、予定の時刻から数える
+    startedAt = now() - dueAt > MAX_LAG ? now() : dueAt;
+  }
+
+  // 前の画像は、新しい画像を開けたときにだけ捨てる
+  function open(file: Blob, onResult: (result: OpenResult) => void) {
+    cancelOpening();
+    const worker = createWorker();
+    const cancelTimeout = schedule(() => finish({ kind: "too-slow" }), TIMEOUT);
+    cancelOpening = () => {
+      cancelTimeout();
+      if (worker !== shown) worker.terminate();
+    };
+    const finish = (result: OpenResult) => {
+      if (result.kind === "opened") {
+        cancelShowing();
+        shown?.terminate();
+        shown = worker;
+        show(result.picture, now());
+      }
+      cancelOpening();
+      onResult(result);
+    };
+    worker.onmessage = ({ data }) => {
+      if (data.kind === "opened" || data.kind === "failed") finish(data);
+    };
+    worker.onerror = () => finish({ kind: "worker-failed" });
+    worker.postMessage({ kind: "open", file });
+  }
+
+  // 前のコマが始まってから wait ミリ秒たったら、コマを出す。後から呼ぶと、前に頼んだ分は取り消す
+  function showFrame(index: number, wait: number, onResult: (isShown: boolean) => void) {
+    cancelShowing();
+    const worker = shown;
+    if (!worker) return;
+    const id = ++lastId;
+    let cancelTimer = schedule(() => finish(false), TIMEOUT);
+    cancelShowing = () => {
+      cancelTimer();
+      cancelShowing = () => {};
+      lastId++;
+    };
+    const finish = (isShown: boolean) => {
+      cancelShowing();
+      onResult(isShown);
+    };
+    worker.onmessage = ({ data }) => {
+      if (data.kind === "frame-failed" && data.id === lastId) finish(false);
+      if (data.kind !== "frame") return;
+      const { picture } = data;
+      if (data.id !== lastId) return picture.close();
+      cancelTimer();
+      const dueAt = startedAt + wait;
+      const cancelDrawing = schedule(() => {
+        show(picture, dueAt);
+        finish(true);
+      }, dueAt - now());
+      cancelTimer = () => {
+        cancelDrawing();
+        picture.close();
+      };
+    };
+    worker.onerror = () => finish(false);
+    worker.postMessage({ kind: "frame", id, index });
+  }
+
+  return {
+    open,
+    showFrame,
+    cancelOpening: () => cancelOpening(),
+    cancelShowing: () => cancelShowing(),
+  };
+}
