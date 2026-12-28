@@ -5,6 +5,8 @@ pub type LoginError {
   Cancelled
   /// このブラウザで始めたログインではないか、時間が切れた
   NotStarted
+  /// GitHub が、理由を付けて画面に戻した。reason は URL の引数なので、信用しない
+  Refused(reason: String)
   /// GitHub か D1 が失敗した。詳しい理由は、呼ぶ側がログに書く
   Failed
   /// 発行を許されておらず、発行した画像もない
@@ -26,7 +28,7 @@ pub fn check_callback(
     False, _, _ -> Error(NotStarted)
     True, "access_denied", _ -> Error(Cancelled)
     True, "", code if code != "" -> Ok(code)
-    True, _, _ -> Error(Failed)
+    True, reason, _ -> Error(Refused(reason:))
   }
 }
 
@@ -36,7 +38,7 @@ pub fn destination(result: Result(Nil, LoginError)) -> String {
     Ok(Nil) -> "/"
     Error(Cancelled) -> "/?login=cancelled"
     Error(NotStarted) -> "/?login=not-started"
-    Error(Failed) -> "/?login=failed"
+    Error(Refused(reason: _)) | Error(Failed) -> "/?login=failed"
     Error(NotInvited) -> "/?login=not-invited"
   }
 }

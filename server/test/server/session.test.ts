@@ -210,6 +210,32 @@ test("取り消すと、前のセッションのまま画面に戻る", async ()
   assert.equal(await find(browser), ALLOWED);
 });
 
+test("GitHub が断って戻した理由だけを、100 文字までログに書く", async (context) => {
+  const { start, finish, github } = await create();
+  const log = captureLog(context);
+  for (const [error, expected] of [
+    ["redirect_uri_mismatch", "redirect_uri_mismatch"],
+    ["a".repeat(101), "a".repeat(100)],
+    // error も code もないとき
+    ["", ""],
+  ] as const) {
+    const browser = new Browser();
+    const url = github.authorize(await start(browser), ALLOWED);
+    const secrets = [url.searchParams.get("code") ?? "", url.searchParams.get("state") ?? ""];
+    if (error === "") url.searchParams.delete("code");
+    else url.searchParams.set("error", error);
+    url.searchParams.set("error_description", "description-text");
+
+    assert.equal(await finish(browser, url), `${ORIGIN}/?login=failed`);
+    assert.equal(browser.cookies.size, 0);
+    const text = log().at(-1) ?? "";
+    assert.ok(text.endsWith(` '${expected}'`), text);
+    for (const secret of [...secrets, "description-text", ORIGIN]) assert.ok(secret && !text.includes(secret));
+  }
+  assert.equal(log().length, 3);
+  assert.equal(github.requests, 0);
+});
+
 test("ログインの後に開く画面は、URL の引数で変えられない", async () => {
   const { start, finish, github } = await create();
   const browser = new Browser();

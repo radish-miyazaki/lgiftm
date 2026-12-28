@@ -48,6 +48,7 @@ export class FakeGitHub {
   fetch: Fetch = async (url, init) => {
     this.requests++;
     assert.equal(init.redirect, "manual");
+    assert.ok(init.signal);
     const request = new Request(url, init);
     const reply = this.replies.get(url);
     if (reply) return reply();

@@ -1,7 +1,7 @@
 -- 日時は、1970 年からの秒数（UTC）
 
 CREATE TABLE sessions (
-  -- Cookie の値の SHA-256
+  -- Cookie の値の SHA-256。base64url で書き、末尾の = は付けない
   hash TEXT PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts (id),
   expires_at INTEGER NOT NULL

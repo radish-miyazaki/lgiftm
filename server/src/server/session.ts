@@ -10,7 +10,9 @@ import {
   type LoginError$,
   LoginError$Failed,
   LoginError$isNotStarted,
+  LoginError$isRefused,
   LoginError$NotInvited,
+  LoginError$Refused$reason,
 } from "./login.mjs";
 import { endSession, findSession, startSession } from "./session_records.ts";
 
@@ -19,6 +21,8 @@ const SESSION = "__Host-session";
 const LOGIN = "__Host-login";
 const SESSION_SECONDS = 14 * 24 * 60 * 60;
 const LOGIN_SECONDS = 10 * 60;
+// ログに書く、GitHub が断った理由の長さ
+const MAX_REASON_LENGTH = 100;
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 
 export type App = {
@@ -95,7 +99,14 @@ async function logIn(
   const read = (name: string) => parameters.get(name) ?? "";
   const checked = check_callback(Callback$Callback(read("state"), read("code"), read("error")), startedState);
   const code = Result$isOk(checked) ? Result$Ok$0(checked) : undefined;
-  if (code === undefined) return Result$Error(Result$Error$0(checked) ?? LoginError$Failed());
+  if (code === undefined) {
+    const error = Result$Error$0(checked) ?? LoginError$Failed();
+    if (LoginError$isRefused(error)) {
+      const reason = LoginError$Refused$reason(error).slice(0, MAX_REASON_LENGTH);
+      console.error("GitHub が、ログインを断って戻した", reason);
+    }
+    return Result$Error(error);
+  }
 
   try {
     const accountId = await fetchAccountId(fetcher, toOAuthApp(app), { code, verifier });

@@ -1,4 +1,6 @@
-import server/login.{Callback, Cancelled, Failed, NotInvited, NotStarted}
+import server/login.{
+  Callback, Cancelled, Failed, NotInvited, NotStarted, Refused,
+}
 
 pub fn started_login_test() {
   let callback = Callback(state: "state", code: "code", error: "")
@@ -27,18 +29,20 @@ pub fn github_error_test() {
       Callback(state: "state", code: "code", error: "redirect_uri_mismatch"),
       started_state: "state",
     )
-    == Error(Failed)
+    == Error(Refused(reason: "redirect_uri_mismatch"))
   assert login.check_callback(
       Callback(..callback, error: ""),
       started_state: "state",
     )
-    == Error(Failed)
+    == Error(Refused(reason: ""))
 }
 
 pub fn destination_test() {
   assert login.destination(Ok(Nil)) == "/"
   assert login.destination(Error(Cancelled)) == "/?login=cancelled"
   assert login.destination(Error(NotStarted)) == "/?login=not-started"
+  assert login.destination(Error(Refused(reason: "https://evil.example")))
+    == "/?login=failed"
   assert login.destination(Error(Failed)) == "/?login=failed"
   assert login.destination(Error(NotInvited)) == "/?login=not-invited"
 }
