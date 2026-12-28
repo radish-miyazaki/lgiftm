@@ -4,9 +4,17 @@
 //   node tools/check/main.ts full                    fast のすべてとテスト
 //   node tools/check/main.ts commits <head> [<除外する commit>...]   途中の commit に、秘密情報と大きすぎるファイルがなく、merge した migration が変わっていないか
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { comparison, findEscapes, findExternals, findUntyped } from "./boundary.ts";
+import {
+  comparison,
+  declaredName,
+  distinguish,
+  findEscapes,
+  findExternals,
+  findUncomparable,
+  findUntyped,
+} from "./boundary.ts";
 import { checkCommits, checkWorkingFiles, workingFiles } from "./contents.ts";
 import { checkGleamPackages, checkImports, checkNpmPackages } from "./dependencies.ts";
 import { branchPoints, checkMergedMigrations, checkMigrations } from "./migrations.ts";
@@ -43,6 +51,12 @@ const inNode = (name: string) => join(ROOT, "node_modules/.bin", name);
 // 型定義と実装の型を比較するファイルを生成する。外部関数も TypeScript もなければ、tsc の実行は要らない
 function compare(name: string, files: string[]): { problems: string[]; needsTsc: boolean } {
   const problems: string[] = [];
+  // Gleam の出力を直接書き換える。Gleam は、ソースが変わったモジュールだけを出力し直す
+  for (const path of globSync(join(ROOT, name, "build/dev/javascript/**/*.d.mts"))) {
+    const declarations = readFileSync(path, "utf8");
+    const distinguished = distinguish(declarations);
+    if (distinguished !== declarations) writeFileSync(path, distinguished);
+  }
   const externals = files
     .filter((path) => path.startsWith(`${name}/`) && path.endsWith(".gleam"))
     .flatMap((path) => {
@@ -52,11 +66,19 @@ function compare(name: string, files: string[]): { problems: string[]; needsTsc:
       if (found.externals.length > 0 && folder !== "src") found.problems.push(`${path}: 外部関数は src に置く`);
       problems.push(...found.problems);
       const declarations = join(ROOT, name, "build/dev/javascript", name, `${module}.d.mts`);
-      if (found.externals.length > 0 || WITH_TYPESCRIPT.includes(name)) {
-        if (existsSync(declarations)) problems.push(...findUntyped(module, readFileSync(declarations, "utf8")));
-        else problems.push(`${path}: 型定義が生成されていない`);
+      if (found.externals.length === 0 && !WITH_TYPESCRIPT.includes(name)) return [];
+      if (!existsSync(declarations)) {
+        problems.push(`${path}: 型定義が生成されていない`);
+        return found.externals;
       }
-      return found.externals;
+      const readText = (file: string) => readFileSync(file, "utf8");
+      const text = readText(declarations);
+      problems.push(...findUntyped(module, text));
+      for (const { name: item } of found.externals.filter(({ kind }) => kind === "fn")) {
+        const reasons = findUncomparable(declarations, item, readText);
+        problems.push(...reasons.map((reason) => `${module}.${item}: ${reason}`));
+      }
+      return found.externals.map((external) => ({ ...external, name: declaredName(text, external.name) }));
     });
   if (!WITH_TYPESCRIPT.includes(name)) {
     if (externals.length > 0) problems.push(`${name}: 外部関数を置かない`);
