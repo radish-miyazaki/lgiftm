@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checkStructure } from "./structure.ts";
+
+const check = (path: string, source = "") => checkStructure([path], () => source);
+
+test("TypeScript を、入口と決めたフォルダだけに置く", () => {
+  for (const path of [
+    "client/src/client/main.ts",
+    "client/src/client/image_worker.ts",
+    "client/src/client/gif/a.ts",
+    "client/src/client/platform/a.ts",
+    "server/src/server/api_worker.ts",
+    "server/src/server/image_worker.ts",
+    "server/src/server/platform/a.ts",
+    "server/src/server/account/login.gleam",
+    "server/test/server/account/a.ts",
+    "tools/check/a.ts",
+  ]) {
+    assert.deepEqual(check(path), [], path);
+  }
+  for (const path of [
+    "client/src/client/a.ts",
+    "client/src/client/editor/gif/a.ts",
+    "client/src/client/gif_a.ts",
+    "client/src/main.ts",
+    "server/src/server/a.ts",
+    "server/src/server/account/a.ts",
+    "server/src/server/account/api_worker.ts",
+    "server/src/server/gif/a.ts",
+    "core/src/core/a.ts",
+  ]) {
+    assert.equal(check(path).length, 1, path);
+  }
+});
+
+test("入口のほかの TypeScript から、Gleam の関数を呼ばせない", () => {
+  const path = "server/src/server/platform/a.ts";
+  const allowed = `import type { Row, run } from "./a.mjs";
+import { type List, List$Empty, List$NonEmpty as cons } from "../../gleam.mjs";
+import {
+  type Reply$,
+  Reply$Failed, // 失敗したとき
+  Reply$isRows,
+} from "./a.mjs";
+import { sign } from "./secret.ts";
+// import { run } from "./a.mjs";
+`;
+  assert.deepEqual(check(path, allowed), []);
+  const cases = [
+    'import { run } from "./a.mjs";',
+    'import { Reply$Rows, run as Reply$run } from "./a.mjs";',
+    'import {\n  type Reply$,\n  max_size,\n} from "./a.mjs";',
+    // JavaScript の予約語と同じ名前の関数
+    'import { delete$ } from "./a.mjs";',
+    'import * as a from "./a.mjs";',
+    'import a from "./a.mjs";',
+    'export { run } from "./a.mjs";',
+    'export * from "./a.mjs";',
+    'const a = await import("./a.mjs");',
+    'import { Result$Ok } from "../../gleam.mjs";',
+    'import {\n  Reply$Rows, // 行 (仮)\n  run,\n} from "./a.mjs";',
+  ];
+  for (const source of cases) {
+    assert.equal(check(path, source).length, 1, source);
+    assert.deepEqual(check("server/src/server/api_worker.ts", source), [], source);
+  }
+});
+
+test("フォルダの間の import の向きを守らせる", () => {
+  const gleam = (from: string, to: string) =>
+    check(`${from}.gleam`, `import gleam/list\nimport core/limit\nimport ${to}`);
+  const [client, server] = ["client/src/client", "server/src/server"];
+  for (const [from, to] of [
+    [`${client}/platform/player`, "client/platform/clock"],
+    [`${client}/page`, "client/platform/player"],
+    [`${client}/editor/history`, "client/source"],
+    [`${server}/platform/d1`, "server/platform/promise"],
+    [`${server}/account/login`, "server/account/session"],
+    [`${server}/account/login`, "server/platform/d1.{type Database}"],
+    [`${server}/image/publish`, "server/delivery"],
+    [`${server}/delivery`, "server/platform/r2"],
+    [`${server}/api`, "server/account/login"],
+    [`${server}/api`, "server/image/publish"],
+  ]) {
+    assert.deepEqual(gleam(from!, to!), [], `${from} → ${to}`);
+  }
+  for (const [from, to] of [
+    [`${client}/platform/player`, "client/source.{type OpenError}"],
+    [`${server}/platform/d1`, "server/account/login"],
+    [`${server}/platform/d1`, "server/delivery"],
+    [`${server}/platform/d1`, "server/image/record"],
+    [`${server}/platform/d1`, "server/api"],
+    [`${server}/account/login`, "server/image/publish"],
+    [`${server}/account/login`, "server/api"],
+    [`${server}/account/login`, "server/delivery"],
+    [`${server}/image/publish`, "server/account/session"],
+    [`${server}/image/publish`, "server/api"],
+    [`${server}/delivery`, "server/image/record"],
+    [`${server}/delivery`, "server/account/session"],
+  ]) {
+    assert.equal(gleam(from!, to!).length, 1, `${from} → ${to}`);
+  }
+
+  const typescript = (path: string, target: string) => check(path, `import type { A } from "${target}";\n`);
+  const platform = `${client}/platform/player.ts`;
+  for (const target of [
+    "./player.mjs",
+    "./caption.ts",
+    "../gif/frames.ts",
+    "../../gleam.mjs",
+    "../../../../hosts.ts",
+  ]) {
+    assert.deepEqual(typescript(platform, target), [], target);
+  }
+  for (const target of ["../source.mjs", "../image_worker.ts", "../editor/history.mjs"]) {
+    assert.equal(typescript(platform, target).length, 1, target);
+  }
+  for (const target of ["../platform/player.ts", "../image_file.ts"]) {
+    assert.equal(typescript(`${client}/gif/gif_reader.ts`, target).length, 1, target);
+  }
+  assert.equal(check(`${client}/gif/a.ts`, 'import "../page.ts";').length, 1);
+  assert.equal(check(`${client}/gif/a.ts`, 'await import("../page.ts");').length, 1);
+  assert.equal(check(`${client}/gif/a.ts`, 'export { a } from "../page.ts";').length, 1);
+});

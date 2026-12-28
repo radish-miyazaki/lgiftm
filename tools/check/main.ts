@@ -1,6 +1,6 @@
 // ローカルの Git hook と CI が共通で使うチェック用スクリプト。
 //
-//   node tools/check/main.ts fast                    フォーマット、ビルド、型、秘密情報、実行時の依存、SQL、mise のバージョン
+//   node tools/check/main.ts fast                    フォーマット、ビルド、型、秘密情報、実行時の依存、SQL、mise のバージョン、ファイルの置き場所と import の向き
 //   node tools/check/main.ts full                    fast のすべてとテスト
 //   node tools/check/main.ts commits <head> [<除外する commit>...]   途中の commit に、秘密情報と大きすぎるファイルがなく、merge した migration が変わっていないか
 import { spawn } from "node:child_process";
@@ -19,6 +19,7 @@ import { checkCommits, checkWorkingFiles, workingFiles } from "./contents.ts";
 import { checkGleamPackages, checkImports, checkNpmPackages } from "./dependencies.ts";
 import { branchPoints, checkMergedMigrations, checkMigrations } from "./migrations.ts";
 import { checkMise } from "./mise.ts";
+import { checkStructure } from "./structure.ts";
 
 type Step = { name: string; run: () => Promise<string[]> };
 
@@ -145,15 +146,17 @@ function checkWorkflows(files: string[]): string[] {
 function stepsOf(mode: string): Step[] {
   const files = workingFiles(ROOT);
   const tests = files.filter((path) => posix.basename(path).endsWith(".test.ts"));
+  const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
   const fast: Step[] = [
     { name: "秘密情報とファイルサイズ", run: async () => checkWorkingFiles(ROOT, files) },
     { name: "フォーマット", run: () => checkFormat(files) },
     { name: "実行時の依存", run: () => checkDependencies(files) },
     {
       name: "SQL のファイル",
-      run: async () => checkMigrations(files, (path) => readFileSync(join(ROOT, path), "utf8")),
+      run: async () => checkMigrations(files, read),
     },
     { name: "mise のバージョン", run: async () => checkWorkflows(files) },
+    { name: "ファイルの置き場所と import の向き", run: async () => checkStructure(files, read) },
     { name: "ビルドと型チェック", run: () => checkTypes(files) },
   ];
   if (mode === "fast") return fast;
