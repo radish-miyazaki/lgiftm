@@ -16,7 +16,8 @@ export type Context = {
 };
 
 const TEXT = "LGTM";
-const FONT = "system-ui, sans-serif";
+// Firefox の system-ui は、画面と Web Worker で違う書体になることがあるので、書体の名前を先に書く
+const FONT = "Arial, sans-serif";
 // 縁取りも含めた文字の、画像の幅と高さに対する割合の上限
 const MAX_WIDTH = 0.72;
 const MAX_HEIGHT = 0.4;
