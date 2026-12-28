@@ -133,6 +133,71 @@ test("少しずつ変わる色は、差がたまる前に描き直す", () => {
   assert.ok(gif.frames.some((frame) => frame.width === 1));
 });
 
+test("差が小さい色は、圧縮のときに近い色に代え、差が大きい色は代えない", () => {
+  const size = { width: 64, height: 64 };
+  const drawNoise = ([red, green, blue]: Color) => {
+    const random = createRandom(3);
+    const palette = [0, 1, 2, 3].map((i): Color => [100 + i * red, 100 + i * green, 100 + i * blue]);
+    const pixels = paint(size, () => palette[random(4)]!);
+    const bytes = save({ ...size, colors: 64 }, [{ pixels, delay: 5 }]);
+    return { length: bytes.length, largest: Math.max(...differences(screens(open(bytes))[0]!, pixels)) };
+  };
+  // 隣の色との差の 2 乗の合計は、150 と 152
+  const [near, far] = [drawNoise([5, 10, 5]), drawNoise([2, 12, 2])];
+  assert.deepEqual([near.largest, far.largest], [150, 0]);
+  assert.ok(near.length < far.length, `${near.length} ${far.length}`);
+});
+
+test("代えられる色がいくつかあれば、最も近い色に代える", () => {
+  const options = { width: 6, height: 1, colors: 64 } as const;
+  // 青の次に遠い色と近い色が続いた後、青の次に 112 が続く
+  for (const [far, near] of [
+    [100, 116],
+    [124, 108],
+  ] as const) {
+    const reds = [0, far, 0, near, 0, 112];
+    const pixels = paint(options, (x) => (x % 2 === 0 ? BLUE : [reds[x]!, 0, 0]));
+    const [screen] = screens(open(save(options, [{ pixels, delay: 5 }])));
+    assert.deepEqual([screen![4], screen![12], screen![20]], [far, near, near]);
+  }
+});
+
+test("描き直さない部分は、近い色に代えても変わらない", () => {
+  const size = { width: 64, height: 32 };
+  const random = createRandom(5);
+  const before = paint(size, () => [100 + random(4) * 12, 100, 100]);
+  // 市松模様のマスだけを、近い色の混ざった別の色に変える
+  const isChanged = (x: number, y: number) => ((x >> 2) + (y >> 2)) % 2 === 0;
+  const after = before.slice();
+  for (let i = 0; i < size.width * size.height; i++)
+    if (isChanged(i % size.width, Math.floor(i / size.width))) after.set([40, 40, 40 + random(4) * 12], i * 4);
+  const pictures = [before, after].map((pixels) => ({ pixels, delay: 5 }));
+  const [first, second] = screens(open(save({ ...size, colors: 64 }, pictures)));
+  const moved = differences(first!, second!);
+  for (const [i, value] of moved.entries())
+    assert.equal(value > 0, isChanged(i % size.width, Math.floor(i / size.width)), `${i} 番目の画素`);
+});
+
+test("近い色に代えた画素は、代えた後の色と比べて、描き直すかを決める", () => {
+  const size = { width: 64, height: 16 };
+  const dot = 64 * 8 + 20;
+  const dotted = (red: number) => {
+    const pixels = paint(size, () => [0, 0, 0]);
+    pixels[dot * 4] = red;
+    return pixels;
+  };
+  // 12 の点は、周りの 0 に代えて描かれる。5 は、12 とは差があり、0 には近い
+  const gif = open(
+    save(
+      { ...size, colors: 64 },
+      [dotted(12), dotted(5)].map((pixels) => ({ pixels, delay: 5 })),
+    ),
+  );
+  assert.equal(screens(gif)[0]![dot * 4], 0);
+  assert.equal(gif.frames[1]!.width, 1);
+  assert.equal(gif.frames[1]!.x, 0);
+});
+
 // 2 コマ目に描き直した幅。描き直さなければ 1 になる
 function redrawnWidth(before: Paint, after: Paint, colors: Options["colors"] = 256) {
   const size = { width: 128, height: 96 };
