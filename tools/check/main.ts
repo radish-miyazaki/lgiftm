@@ -2,14 +2,14 @@
 //
 //   node tools/check/main.ts fast                    フォーマット、ビルド、型、秘密情報、実行時の依存、SQL、mise のバージョン
 //   node tools/check/main.ts full                    fast のすべてとテスト
-//   node tools/check/main.ts commits <head> [<除外する commit>...]   途中の commit に、秘密情報と大きすぎるファイルがないか
+//   node tools/check/main.ts commits <head> [<除外する commit>...]   途中の commit に、秘密情報と大きすぎるファイルがなく、merge した migration が変わっていないか
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { comparison, findEscapes, findExternals, findUntyped } from "./boundary.ts";
 import { checkCommits, checkWorkingFiles, workingFiles } from "./contents.ts";
 import { checkGleamPackages, checkImports, checkNpmPackages } from "./dependencies.ts";
-import { checkMigrations } from "./migrations.ts";
+import { branchPoints, checkMergedMigrations, checkMigrations } from "./migrations.ts";
 import { checkMise } from "./mise.ts";
 
 type Step = { name: string; run: () => Promise<string[]> };
@@ -127,7 +127,10 @@ function stepsOf(mode: string): Step[] {
     { name: "秘密情報とファイルサイズ", run: async () => checkWorkingFiles(ROOT, files) },
     { name: "フォーマット", run: () => checkFormat(files) },
     { name: "実行時の依存", run: () => checkDependencies(files) },
-    { name: "SQL のファイル", run: async () => checkMigrations(files) },
+    {
+      name: "SQL のファイル",
+      run: async () => checkMigrations(files, (path) => readFileSync(join(ROOT, path), "utf8")),
+    },
     { name: "mise のバージョン", run: async () => checkWorkflows(files) },
     { name: "ビルドと型チェック", run: () => checkTypes(files) },
   ];
@@ -153,7 +156,10 @@ async function runSteps(steps: Step[]): Promise<boolean> {
 
 const [mode, tip, ...known] = process.argv.slice(2);
 if (mode === "commits" && tip) {
-  const problems = checkCommits(ROOT, tip, known);
+  const problems = [
+    ...checkCommits(ROOT, tip, known),
+    ...checkMergedMigrations(ROOT, tip, branchPoints(ROOT, tip, known)),
+  ];
   for (const problem of problems) console.error(problem);
   process.exitCode = problems.length === 0 ? 0 : 1;
 } else if (mode === "fast" || mode === "full") {
