@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import { type Browser, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
 import { start } from "../../../server/test/server/build_output.ts";
-import { write } from "../../src/client/gif_writer.ts";
+import { write } from "../../src/client/gif/gif_writer.ts";
 
 const PHONE = { width: 390, height: 844 };
 const PC = { width: 1440, height: 900 };

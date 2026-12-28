@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compose, type Gif, type Limits, read } from "../../src/client/gif_reader.ts";
+import { compose, type Gif, type Limits, read } from "../../src/client/gif/gif_reader.ts";
 
 const LIMITS: Limits = { pixels: 4_000_000, frames: 1_000 };
 const u16 = (value: number) => [value & 255, value >> 8];

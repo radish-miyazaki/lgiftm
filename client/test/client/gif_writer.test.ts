@@ -7,8 +7,8 @@ import {
   width as widthOf,
 } from "../../../server/build/dev/javascript/server/server/gif.mjs";
 import { BitArray$BitArray, Result$isOk, Result$Ok$0 } from "../../../server/build/dev/javascript/server/gleam.mjs";
-import { compose, type Gif, read } from "../../src/client/gif_reader.ts";
-import { type Options, type Picture, write } from "../../src/client/gif_writer.ts";
+import { compose, type Gif, read } from "../../src/client/gif/gif_reader.ts";
+import { type Options, type Picture, write } from "../../src/client/gif/gif_writer.ts";
 
 type Color = readonly [number, number, number];
 type Paint = (x: number, y: number) => Color;
