@@ -67,3 +67,21 @@ jobs:
         run: |
           node_modules/.bin/cf build --mode staging
           node --test server/test/integration/*.ts
+      - name: ブラウザをインストールする
+        # フォルダの番号と URL は、playwright-core のバージョンごとに決まっている。
+        # playwright-core install --dry-run で調べ、SHA-256 と一緒に直す
+        run: |
+          mkdir -p "$HOME/.cache/ms-playwright"
+          while read -r sha256 folder path; do
+            curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/browser.zip" \
+              "https://cdn.playwright.dev/$path"
+            echo "$sha256  $RUNNER_TEMP/browser.zip" | sha256sum --check
+            unzip -q "$RUNNER_TEMP/browser.zip" -d "$HOME/.cache/ms-playwright/$folder"
+          done <<'BROWSERS'
+          5a72bbd73f9031eaca95a604d8e0c2a88286bf35109f2036928ca28c0152a430 chromium_headless_shell-1260 builds/cft/161.0.8219.4/linux64/chrome-headless-shell-linux64.zip
+          16c5b6a01d0208bb79e554f0d18d43099c98530ad0598f3b594e71e759c801ea webkit-2413 dbazure/download/playwright/builds/webkit/2413/webkit-ubuntu-24.04.zip
+          9f77ed29d3605342ea3af5d9a39b900ca6d187ab56bd7dd2f0fcbbadc7d06324 firefox-1589 dbazure/download/playwright/builds/firefox/1589/firefox-ubuntu-24.04.zip
+          BROWSERS
+          node_modules/.bin/playwright-core install-deps chromium webkit firefox
+      - name: ビルドした画面をブラウザで動かす
+        run: node --test --test-timeout=60000 client/test/browser/*.ts
