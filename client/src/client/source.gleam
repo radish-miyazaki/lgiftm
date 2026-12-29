@@ -25,28 +25,25 @@ pub fn check_file_size(bytes: Int) -> Result(Nil, OpenError) {
   }
 }
 
+/// 開けなかった理由か、次にすること
 pub fn describe_error(error: OpenError) -> String {
   case error {
-    Unsupported -> "この形式には対応していません。GIF、PNG、JPEG、WebP のどれかを選んでください。"
-    Broken -> "ファイルが壊れているので、開けませんでした。"
+    Unsupported -> "対応していない形式です。GIF、PNG、JPEG、WebP を選択してください。"
+    Broken -> "ファイルが壊れています。"
     TooManyBytes ->
-      "ファイルが大きすぎます。"
-      <> int.to_string(max_file_bytes / 1_000_000)
-      <> "MB までの画像を選んでください。"
+      int.to_string(max_file_bytes / 1_000_000) <> " MB 以下の画像を選択してください。"
     TooManyPixels ->
-      "画像の縦と横が大きすぎます。GIF は "
+      "GIF は "
       <> int.to_string(max_gif_pixels / 10_000)
       <> " 万画素、静止画は "
       <> int.to_string(max_still_pixels / 10_000)
-      <> " 万画素まで開けます。"
+      <> " 万画素まで対応しています。"
     TooManyFrames ->
-      "GIF のコマが多すぎます。" <> int.to_string(max_gif_frames) <> " コマまで開けます。"
+      "GIF は " <> int.to_string(max_gif_frames) <> " フレームまで対応しています。"
     TooNarrow ->
-      "画像が細長すぎます。長い辺が短い辺の "
-      <> int.to_string(max_aspect_ratio)
-      <> " 倍までの画像を選んでください。"
-    TooSlow -> "時間がかかりすぎたので、読み込みをやめました。もっと小さい画像を選んでください。"
-    WorkerFailed -> "画像を開く準備ができませんでした。このページを読み込み直してください。"
+      "長い辺が短い辺の " <> int.to_string(max_aspect_ratio) <> " 倍以下の画像を選択してください。"
+    TooSlow -> "時間がかかりすぎたため、中止しました。サイズの小さい画像を選択してください。"
+    WorkerFailed -> "ページを再読み込みしてください。"
   }
 }
 
