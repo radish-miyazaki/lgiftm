@@ -85,39 +85,68 @@ test("GIF を発行し、公開用の bucket に置いた画像の URL を返す
   for (const [index, [key, gif]] of sent.entries()) assert.deepEqual(await publish(key, gif), urls[index]);
 });
 
+// 画像の入ることのある、全部の bucket と D1
+const connect = () =>
+  miniflare.getBindings<Record<"IMAGES" | "STOPPED" | "UPLOADS", R2Bucket> & { DATABASE: D1Database }>();
+
+type Buckets = Awaited<ReturnType<typeof connect>>;
+
+const readKeys = ({ IMAGES, STOPPED, UPLOADS }: Buckets) =>
+  Promise.all([IMAGES, STOPPED, UPLOADS].map(async (bucket) => (await bucket.list()).objects.map(({ key }) => key)));
+
+async function putEverywhere({ IMAGES, STOPPED, UPLOADS }: Buckets, id: string) {
+  await Promise.all([IMAGES, STOPPED].map((bucket) => bucket.put(`i/${id}.gif`, GIF)));
+  await UPLOADS.put(`upload/${id}.gif`, GIF);
+}
+
+test("画像を削除すると、本物の binding の先の、3 つの bucket から消える", async () => {
+  const bindings = await connect();
+  const [deleted, kept] = (await bindings.IMAGES.list()).objects.map(({ key }) => key.slice(2, -4));
+  assert.ok(deleted && kept);
+  await putEverywhere(bindings, deleted);
+  const remove = (id: string, cookie: string) =>
+    miniflare.dispatchFetch(`https://example.com/api/images/${id}`, {
+      method: "DELETE",
+      headers: { origin: `https://${STAGING.screen}`, "content-type": "application/json", cookie },
+    });
+  assert.equal((await remove(deleted, "")).status, 401);
+  assert.equal((await remove("z".repeat(26), "__Host-session=session-value")).status, 404);
+  assert.deepEqual(
+    (await readKeys(bindings)).map((keys) => keys.length),
+    [2, 1, 1],
+  );
+  const response = await remove(deleted, "__Host-session=session-value");
+  assert.deepEqual([response.status, await response.text()], [204, ""]);
+  assert.deepEqual(await readKeys(bindings), [[`i/${kept}.gif`], [], []]);
+});
+
 test("1 時間ごとの片付けが、削除中の画像を、本物の binding の先から消す", async () => {
-  const bindings = await miniflare.getBindings<
-    Record<"IMAGES" | "STOPPED" | "UPLOADS", R2Bucket> & { DATABASE: D1Database }
-  >();
-  const { DATABASE: database, IMAGES: images, STOPPED: stopped, UPLOADS: uploads } = bindings;
+  const bindings = await connect();
+  const { DATABASE: database } = bindings;
   const worker = await miniflare.getWorker();
   const clean = () => worker.scheduled({ scheduledTime: new Date(), cron: "0 * * * *" });
-  const readKeys = () =>
-    Promise.all([images, stopped, uploads].map(async (bucket) => (await bucket.list()).objects.map(({ key }) => key)));
 
-  // 前のテストで発行した 2 枚のうち、1 枚を 1 時間より前に消したことにする
-  const { results } = await database.prepare("SELECT id FROM images ORDER BY id").all<{ id: string }>();
+  // 前のテストで削除した画像が、1 時間たっても 3 つの bucket に残っていたことにする
+  const { results } = await database
+    .prepare("SELECT id, state FROM images ORDER BY state")
+    .all<{ id: string; state: string }>();
+  assert.deepEqual(
+    results.map(({ state }) => state),
+    ["deleting", "published"],
+  );
   const [deleted, kept] = results.map(({ id }) => id);
   assert.ok(deleted && kept);
-  await database
-    .prepare("UPDATE images SET state = 'deleting', state_changed_at = unixepoch() - 3600 WHERE id = ?1")
-    .bind(deleted)
-    .run();
-  for (const [bucket, key] of [
-    [stopped, `i/${deleted}.gif`],
-    [uploads, `upload/${deleted}.gif`],
-  ] as const) {
-    await bucket.put(key, GIF);
-  }
+  await database.prepare("UPDATE images SET state_changed_at = unixepoch() - 3600 WHERE id = ?1").bind(deleted).run();
+  await putEverywhere(bindings, deleted);
 
   // 最初の回は、日時を書くだけ
   assert.equal((await clean()).outcome, "ok");
   assert.deepEqual(
-    (await readKeys()).map((keys) => keys.length),
+    (await readKeys(bindings)).map((keys) => keys.length),
     [2, 2, 1],
   );
   assert.equal((await clean()).outcome, "ok");
-  assert.deepEqual(await readKeys(), [[`i/${kept}.gif`], ["last-run.txt"], []]);
+  assert.deepEqual(await readKeys(bindings), [[`i/${kept}.gif`], ["last-run.txt"], []]);
   const rows = await database.prepare("SELECT id FROM images").all<{ id: string }>();
   assert.deepEqual(
     rows.results.map(({ id }) => id),
