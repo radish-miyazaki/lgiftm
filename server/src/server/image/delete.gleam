@@ -33,7 +33,7 @@ pub fn erase(bucket: Bucket) -> Erase {
 }
 
 /// 削除する状態にしてから、全部の bucket の画像を消す。
-/// 行と合計の容量は、時間をおいて、もう一度全部の bucket から消した後に、record.finish_deleting で片付ける
+/// 行と合計の容量は、時間をおいて、もう一度全部の bucket から消した後に、cleanup.clean で片付ける
 pub fn delete(
   database: Database,
   account_id: Int,
@@ -49,25 +49,26 @@ pub fn delete(
         |> promise.map_error(NotConfirmed),
       )
       case is_found {
-        True -> erase_all(id, buckets)
+        True -> erase_all(id, from: buckets) |> promise.map_error(NotErased)
         False -> promise.resolve(Error(NotFound))
       }
     }
   }
 }
 
-// どこにあるかは調べずに、全部から消す。1 つが失敗しても、残りを続ける。表示が早く止まるように、公開用から始める
-fn erase_all(
+/// どこにあるかは調べずに、全部の bucket から消す。1 つが失敗しても残りを続け、失敗の理由を全部返す
+pub fn erase_all(
   id: ImageId,
-  buckets: Buckets,
-) -> Promise(Result(Nil, DeleteError)) {
+  from buckets: Buckets,
+) -> Promise(Result(Nil, List(String))) {
+  // 表示が早く止まるように、公開用から始める
   let Buckets(public:, stopped:, uploads:) = buckets
   use public_failures <- promise.chain(erase_from(public, "公開用", id))
   use stopped_failures <- promise.chain(erase_from(stopped, "停止用", id))
   use upload_failures <- promise.map(erase_from(uploads, "検査前", id))
   case list.flatten([public_failures, stopped_failures, upload_failures]) {
     [] -> Ok(Nil)
-    reasons -> Error(NotErased(reasons:))
+    reasons -> Error(reasons)
   }
 }
 
