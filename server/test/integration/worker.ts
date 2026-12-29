@@ -48,7 +48,7 @@ test("GIF を発行し、公開用の bucket に置いた画像の URL を返す
     [
       "INSERT INTO accounts (id, is_allowed) VALUES (7, 1)",
       `INSERT INTO sessions (hash, account_id, expires_at) VALUES ('${await hash("session-value")}', 7, 4000000000)`,
-      "INSERT INTO settings (id, daily_image_limit, total_bytes_limit) VALUES (1, 2, 1000000)",
+      "INSERT INTO settings (id, daily_image_limit, total_bytes_limit) VALUES (1, 2, 2000000)",
     ].map((sql) => database.prepare(sql)),
   );
   const publish = async (key: string, gif: Uint8Array<ArrayBuffer>) => {
