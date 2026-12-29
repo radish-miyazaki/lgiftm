@@ -4,6 +4,7 @@
 import core/image_id.{type ImageId}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/int
+import gleam/list
 import gleam/option.{type Option}
 import gleam/result
 import server/image/publication.{
@@ -28,6 +29,9 @@ const run_seconds = 300
 
 // 1 時間。削除と同時に進んでいた書き込みは、後から成立することがあるので、行はすぐには消さない
 const delete_wait_seconds = 3600
+
+// 1 時間。これより前から準備中の画像は、発行をやめたとみなす
+const abandon_seconds = 3600
 
 pub type Request {
   /// request_key は、二重の発行を防ぐ番号。bytes は 0 より大きい
@@ -325,15 +329,45 @@ pub fn start_deleting(
   d1.batch(database, [statement], decode.at([0], has_rows()))
 }
 
+/// 準備中のまま時間のたった画像を、古い順に limit 枚まで削除する状態にし、その ID を返す。
+/// 形の違う ID は、Error に入れて返す。
+/// 準備中になった日時は送り直しても変わらないので、最後の実行を始めた日時も見る
+pub fn abandon(
+  database: Database,
+  limit limit: Int,
+  now now: Int,
+) -> Promise(Result(List(Result(ImageId, String)), BatchError)) {
+  let abandoned_before = "?1 - " <> int.to_string(abandon_seconds)
+  let statement =
+    Statement("UPDATE images SET state = 'deleting', state_changed_at = ?1
+       WHERE id IN (
+         SELECT id FROM images
+         WHERE state = 'preparing' AND state_changed_at <= " <> abandoned_before <> "
+           AND (run_started_at IS NULL OR run_started_at <= " <> abandoned_before <> ")
+         ORDER BY state_changed_at LIMIT ?2
+       ) RETURNING id", [Integer(now), Integer(limit)])
+  read_ids(database, statement)
+}
+
+/// 削除を始めてから時間のたった画像の ID を、古い順に limit 枚まで返す。形の違う ID は、Error に入れて返す
+pub fn find_deleting(
+  database: Database,
+  limit limit: Int,
+  now now: Int,
+) -> Promise(Result(List(Result(ImageId, String)), BatchError)) {
+  let statement =
+    Statement("SELECT id FROM images WHERE " <> is_delete_due(now: "?1") <> "
+       ORDER BY state_changed_at LIMIT ?2", [Integer(now), Integer(limit)])
+  read_ids(database, statement)
+}
+
 /// 削除を始めてから時間のたった行を消し、合計から引く。消せたら True を返す。R2 から消した後に呼ぶ
 pub fn finish_deleting(
   database: Database,
   id: ImageId,
   now now: Int,
 ) -> Promise(Result(Bool, BatchError)) {
-  let target =
-    "FROM images WHERE id = ?1 AND state = 'deleting' AND state_changed_at <= ?2 - "
-    <> int.to_string(delete_wait_seconds)
+  let target = "FROM images WHERE id = ?1 AND " <> is_delete_due(now: "?2")
   let values = [id_value(id), Integer(now)]
   let statements = [
     // 合計がずれていても行を消せるように、0 より小さくしない
@@ -354,6 +388,18 @@ fn id_value(id: ImageId) -> Value {
   Text(image_id.to_string(id))
 }
 
+fn read_ids(
+  database: Database,
+  statement: Statement,
+) -> Promise(Result(List(Result(ImageId, String)), BatchError)) {
+  let decoder = decode.at([0], decode.list(decode.at(["id"], decode.string)))
+  use ids <- promise.map(d1.batch(database, [statement], decoder))
+  use ids <- result.map(ids)
+  // 1 つでも形が違うと全部を失敗にする読み方では、その行がある間、ほかの行も片付かない
+  use id <- list.map(ids)
+  image_id.parse(id) |> result.replace_error(id)
+}
+
 fn has_rows() -> Decoder(Bool) {
   use rows <- decode.map(decode.list(decode.success(Nil)))
   rows != []
@@ -362,6 +408,14 @@ fn has_rows() -> Decoder(Bool) {
 // SQL の式。日時を、日本時間の日付にする
 fn day(now: String) -> String {
   "date(" <> now <> ", 'unixepoch', '+9 hours')"
+}
+
+// SQL の式。削除を始めてから時間がたち、行を消してよいか
+fn is_delete_due(now now: String) -> String {
+  "state = 'deleting' AND state_changed_at <= "
+  <> now
+  <> " - "
+  <> int.to_string(delete_wait_seconds)
 }
 
 // SQL の式。実行が、途中で止まったとみなせるか
