@@ -4,8 +4,8 @@ import { after, test } from "node:test";
 import { Miniflare } from "miniflare";
 import { Result$Error$0, Result$isOk } from "../../build/dev/javascript/server/gleam.mjs";
 import { serveImage } from "../../build/dev/javascript/server/server/image_storage.ts";
-import { checkRange, publish, storeGif } from "../../build/dev/javascript/server/server/image_upload.ts";
-import { UploadError$isImageExists } from "../../build/dev/javascript/server/server/upload.mjs";
+import { copy } from "../../build/dev/javascript/server/server/image/upload.mjs";
+import { checkRange, publish, storeGif, UploadError$isImageExists } from "../server/image_upload.ts";
 
 const miniflare = new Miniflare({
   workers: [
@@ -80,6 +80,21 @@ test("検査前の画像が置き直されていたら、写さない", async ()
     /替わっている/,
   );
   assert.equal(await images.head(key), null);
+});
+
+test("公開用の画像に、渡した情報を付ける", async () => {
+  const key = "i/abcdefghijklmnopqrstuvwx04.gif";
+  const metadata = { account_id: "7", phrase: "ship-it", copied_at: "1800000000" };
+  const stored = await uploads.put(key, gif(5));
+  assert.ok(stored);
+  const { etag, version, size } = stored;
+  assert.equal(
+    await copy(uploads, images, JSON.stringify({ upload: { key, etag, version, size }, metadata })),
+    '{"done":true}',
+  );
+  const image = await images.head(key);
+  assert.deepEqual(image?.customMetadata, metadata);
+  assert.equal(image?.httpMetadata?.contentType, "image/gif");
 });
 
 test("R2 の ETag で、変わっていない画像に 304 を返す", async () => {

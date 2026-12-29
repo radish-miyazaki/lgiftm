@@ -349,3 +349,29 @@ pub fn finds_an_empty_image_at_any_split_test() {
   assert check_in_ranges(bytes, range_bytes) == result
   Nil
 }
+
+pub fn describe_test() {
+  assert list.map(
+      [
+        gif.NotGif,
+        gif.Truncated,
+        gif.TrailingData,
+        gif.UnexpectedByte(offset: 0),
+        gif.InvalidFrameArea(index: 0),
+        gif.InvalidDimensions(width: 1, height: 2),
+        gif.NoFrames,
+        gif.TooManyFrames,
+      ],
+      gif.describe,
+    )
+    == [
+      "GIF89a で始まらない",
+      "途中で終わっている",
+      "終わりの後ろに、余分なデータがある",
+      "位置 0 のバイトが、書き出す形と違う",
+      "0 から数えて 0 番目のコマが、画面に収まらない",
+      "大きさが範囲の外: 1×2",
+      "コマがない",
+      "コマが多すぎる",
+    ]
+}

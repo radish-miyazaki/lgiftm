@@ -1,4 +1,4 @@
-//// あとで決まる値。D1 と HTTP の失敗は、TypeScript が値に直すので、Result で表す。ほかの例外は、rescue で受けるまで、呼ぶ側に伝わる
+//// あとで決まる値。D1、R2、HTTP の失敗は、TypeScript が値に直すので、Result で表す。ほかの例外は、rescue で受けるまで、呼ぶ側に伝わる
 
 import gleam/result
 

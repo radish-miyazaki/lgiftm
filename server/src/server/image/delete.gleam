@@ -2,9 +2,11 @@
 
 import core/image_id.{type ImageId}
 import gleam/list
+import server/image
 import server/image/record
 import server/platform/d1.{type BatchError, type Database}
 import server/platform/promise.{type Promise}
+import server/platform/r2.{type Bucket}
 
 /// 1 つの bucket から画像を消す処理。画像がなくても成功とする。失敗の理由は、ログに書く文
 pub type Erase =
@@ -23,6 +25,11 @@ pub type DeleteError {
   /// 削除は始まり、元には戻らないが、画像が残っている bucket がある。同じ操作をやり直せる。
   /// reasons はログに書く文で、画面には出さない
   NotErased(reasons: List(String))
+}
+
+/// R2 の bucket から消す処理を作る。どの bucket でも、キーは同じ
+pub fn erase(bucket: Bucket) -> Erase {
+  fn(id) { r2.delete(bucket, image.key(id)) }
 }
 
 /// 削除する状態にしてから、全部の bucket の画像を消す。

@@ -2,6 +2,7 @@
 
 import core/limit
 import gleam/bit_array
+import gleam/int
 import gleam/list
 import gleam/result
 
@@ -101,6 +102,23 @@ pub fn height(gif: Gif) -> Int {
 
 pub fn frame_count(gif: Gif) -> Int {
   gif.frame_count
+}
+
+/// ログに書く文
+pub fn describe(error: GifError) -> String {
+  case error {
+    NotGif -> "GIF89a で始まらない"
+    Truncated -> "途中で終わっている"
+    TrailingData -> "終わりの後ろに、余分なデータがある"
+    UnexpectedByte(offset:) ->
+      "位置 " <> int.to_string(offset) <> " のバイトが、書き出す形と違う"
+    InvalidFrameArea(index:) ->
+      "0 から数えて " <> int.to_string(index) <> " 番目のコマが、画面に収まらない"
+    InvalidDimensions(width:, height:) ->
+      "大きさが範囲の外: " <> int.to_string(width) <> "×" <> int.to_string(height)
+    NoFrames -> "コマがない"
+    TooManyFrames -> "コマが多すぎる"
+  }
 }
 
 fn check_dimensions(width: Int, height: Int) -> Result(Nil, GifError) {
