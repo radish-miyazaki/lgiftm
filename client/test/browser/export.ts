@@ -64,7 +64,7 @@ async function openPage(browser: Browser, viewport: typeof PC, reducedMotion: "r
     if (!request.url().startsWith("blob:")) requests.push(`${request.method()} ${request.url()}`);
   });
   await page.goto(origin + path);
-  await page.getByRole("button", { name: "ログイン" }).waitFor();
+  await page.getByRole("button", { name: "GitHub でログイン" }).waitFor();
   return { page, problems, requests };
 }
 
@@ -227,7 +227,7 @@ for (const [type, viewports] of [
         assert.equal(page.url(), `${origin}/`);
         assert.deepEqual(await measureOverflow(page), [0, 0]);
         await page.reload();
-        await page.getByRole("button", { name: "ログイン" }).waitFor();
+        await page.getByRole("button", { name: "GitHub でログイン" }).waitFor();
         assert.equal(await notice.count(), 0);
         assert.deepEqual(problems, []);
         await page.close();
@@ -239,7 +239,7 @@ for (const [type, viewports] of [
         for (let i = 0; i < 2; i++) {
           requests.length = 0;
           await page.reload();
-          await page.getByRole("button", { name: "ログイン" }).waitFor();
+          await page.getByRole("button", { name: "GitHub でログイン" }).waitFor();
           assert.deepEqual(
             requests.filter((request) => request.includes("/api/")),
             [`GET ${origin}/api/auth/session`],
@@ -260,6 +260,21 @@ for (const [type, viewports] of [
         await page.close();
       });
     }
+
+    test("狭い画面でも、「画像を開く」と「GitHub でログイン」を 1 行に並べる", async () => {
+      const { page, problems } = await openPage(browser, PC, "reduce");
+      for (const width of [320, 384, 385, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        const picker = await page.locator(".picker").boundingBox();
+        const login = await page.getByRole("button", { name: "GitHub でログイン", exact: true }).boundingBox();
+        assert.ok(picker && login);
+        assert.ok(picker.x >= 0 && picker.x + picker.width <= login.x && login.x + login.width <= width, String(width));
+        assert.deepEqual([picker.height, login.height], [44, 44], String(width));
+        assert.deepEqual(await measureOverflow(page), [0, 0], String(width));
+      }
+      assert.deepEqual(problems, []);
+      await page.close();
+    });
 
     test("GIF を再生し、止める", async () => {
       const { page, problems } = await openPage(browser, PC, "no-preference");

@@ -105,6 +105,18 @@ button:focus-visible {
   cursor: default;
 }
 
+/* 「画像を開く」と「GitHub でログイン」を、幅 320px でも 1 行に並べる */
+@media (max-width: 24rem) {
+  .picker,
+  .account {
+    font-size: 0.875rem;
+  }
+
+  header.bar {
+    gap: 0.25rem;
+  }
+}
+
 .export {
   justify-self: end;
   padding: 0 1rem;

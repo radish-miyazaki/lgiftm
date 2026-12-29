@@ -214,7 +214,7 @@ pub fn export_notice_remains_when_frame_is_not_shown_test() {
 }
 
 fn account_button(page: Page) -> Result(#(String, Bool), Nil) {
-  use label <- list.find_map(["ログイン", "ログアウト"])
+  use label <- list.find_map(["GitHub でログイン", "ログアウト"])
   let button =
     query.and(query.class("account"), query.text(label)) |> query.element
   case query.find(simulate.view(page), button) {
@@ -242,12 +242,12 @@ pub fn account_button_follows_session_test() {
   let check = fn(result) {
     simulate.message(page, page.ApiCheckedAccount(result))
   }
-  assert account_button(check(Ok(False))) == Ok(#("ログイン", False))
+  assert account_button(check(Ok(False))) == Ok(#("GitHub でログイン", False))
   assert { simulate.model(check(Ok(False))) }.notice == None
   assert account_button(check(Ok(True))) == Ok(#("ログアウト", False))
   // 確かめられないときも、ログインはできる
   let unchecked = check(Error(RequestFailed))
-  assert account_button(unchecked) == Ok(#("ログイン", False))
+  assert account_button(unchecked) == Ok(#("GitHub でログイン", False))
   assert { simulate.model(unchecked) }.account == Unchecked
   assert shows(unchecked, "ログインしているかを確かめられませんでした。")
 }
@@ -264,8 +264,8 @@ pub fn account_button_is_hidden_while_editing_test() {
 
 pub fn account_button_is_disabled_while_opening_test() {
   use #(account, label) <- list.each([
-    #(LoggedOut, "ログイン"),
-    #(Unchecked, "ログイン"),
+    #(LoggedOut, "GitHub でログイン"),
+    #(Unchecked, "GitHub でログイン"),
     #(LoggedIn, "ログアウト"),
   ])
   let app =
@@ -286,23 +286,23 @@ pub fn login_starts_once_test() {
     |> simulate.message(page.UserOpenedPage("failed"))
     |> simulate.message(page.ApiCheckedAccount(Ok(False)))
     |> click_account
-  assert account_button(page) == Ok(#("ログイン", True))
+  assert account_button(page) == Ok(#("GitHub でログイン", True))
   assert simulate.model(page)
     == page.Model(image: None, notice: None, account: LoggingIn)
 
   // GitHub の画面に移るまでは押せず、移らないままなら押せる
   let opened =
     simulate.message(page, page.ApiStartedLogin(Ok("https://a.example")))
-  assert account_button(opened) == Ok(#("ログイン", True))
+  assert account_button(opened) == Ok(#("GitHub でログイン", True))
   let stayed = simulate.message(opened, page.BrowserStayedOnPage)
-  assert account_button(stayed) == Ok(#("ログイン", False))
+  assert account_button(stayed) == Ok(#("GitHub でログイン", False))
   // 「戻る」で戻ると、確かめ直す
   let restored = simulate.message(opened, page.BrowserRestoredPage)
   assert { simulate.model(restored) }.account == Checking
 
   let failed =
     simulate.message(page, page.ApiStartedLogin(Error(RequestFailed)))
-  assert account_button(failed) == Ok(#("ログイン", False))
+  assert account_button(failed) == Ok(#("GitHub でログイン", False))
   assert shows(failed, "ログインを始められませんでした。時間をおいて、もう一度試してください。")
 }
 
@@ -366,9 +366,9 @@ pub fn logout_test() {
 
   // 続けて押しても、ログインを始めない
   let ended = simulate.message(page, page.ApiEndedSession(Ok(Nil)))
-  assert account_button(ended) == Ok(#("ログイン", True))
+  assert account_button(ended) == Ok(#("GitHub でログイン", True))
   let ready = simulate.message(ended, page.LogoutPauseEnded)
-  assert account_button(ready) == Ok(#("ログイン", False))
+  assert account_button(ready) == Ok(#("GitHub でログイン", False))
 
   let failed =
     simulate.message(page, page.ApiEndedSession(Error(RequestFailed)))

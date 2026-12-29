@@ -87,7 +87,7 @@ const session = (isLoggedIn: unknown) => () => Response.json({ is_logged_in: isL
 test("ログインを始めて、返された URL を開く", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const page = await start(t, { [LOGIN]: () => Response.json({ url: GITHUB }) }, []);
-  assert.ok(page.shows("ログイン") && !page.shows("ログアウト"));
+  assert.ok(page.shows("GitHub でログイン") && !page.shows("ログアウト"));
   await page.act(Message$UserClickedLogin());
   assert.deepEqual(page.opened, [GITHUB]);
   assert.deepEqual(page.requests, [LOGIN]);
@@ -98,7 +98,7 @@ test("GitHub の画面から「戻る」で続きが出たときだけ、ログ�
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const [isLoggedIn, label] of [
     [true, "ログアウト"],
-    [false, "ログイン"],
+    [false, "GitHub でログイン"],
   ] as const) {
     const answers = { [LOGIN]: () => Response.json({ url: GITHUB }), [CHECK]: session(isLoggedIn) };
     const page = await start(t, answers, []);
@@ -183,7 +183,7 @@ test("ログアウトは、204 のときだけ成功にし、1 秒は次のロ�
 
 test("ログインを押したことがなければ、サーバーに聞かない", async (t) => {
   const page = await start(t, {}, []);
-  assert.ok(page.shows("ログイン") && !page.shows("ログアウト"));
+  assert.ok(page.shows("GitHub でログイン") && !page.shows("ログアウト"));
   assert.deepEqual(page.requests, []);
 });
 
