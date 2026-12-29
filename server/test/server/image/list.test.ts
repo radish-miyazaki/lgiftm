@@ -10,16 +10,16 @@ import {
   Option$Some,
   Option$Some$0,
 } from "../../../build/dev/javascript/gleam_stdlib/gleam/option.mjs";
-import { Result$isOk, Result$Ok$0 } from "../../../build/dev/javascript/server/gleam.mjs";
+import { Result$Error, Result$isOk, Result$Ok$0 } from "../../../build/dev/javascript/server/gleam.mjs";
 import {
   type Cursor$,
   cursor_to_string,
   list,
+  ListError$UnexpectedImage,
   parse_cursor,
 } from "../../../build/dev/javascript/server/server/image/list.mjs";
 import type { Database } from "../../../build/dev/javascript/server/server/platform/d1.ts";
 import { backend, migrate } from "../backend.ts";
-import { unwrap } from "../result.ts";
 
 const ACCOUNT = 7;
 const OTHER = 8;
@@ -46,7 +46,9 @@ async function create(rows: Row[]) {
       assert.ok(Result$isOk(parsed));
       cursor = Option$Some(Result$Ok$0(parsed)!);
     }
-    const { images, next } = unwrap(await list(connection, ACCOUNT, cursor));
+    const listed = await list(connection, ACCOUNT, cursor);
+    assert.ok(Result$isOk(listed));
+    const { images, next } = Result$Ok$0(listed)!;
     return {
       images: [...images].map(({ id, phrase, published_at, is_stopped }) => ({
         ...{ id: to_string(id), phrase: to_name(phrase), publishedAt: published_at, isStopped: is_stopped },
@@ -161,9 +163,10 @@ test("本人の範囲だけを索引の順に読み、並べ替えない", async
   ]);
 });
 
-test("行の ID か文言の名前が違えば、失敗を返す", async () => {
-  for (const row of [{ id: "a" }, { phrase: "other" }]) {
-    const { read } = await create([{ id: toId("1"), account: ACCOUNT, state: "published", publishedAt: 1, ...row }]);
-    await assert.rejects(read(), /D1 の行の形が違う/);
+test("行の ID か文言の名前が違えば、その画像の ID を入れて失敗を返す", async () => {
+  for (const row of [{ id: "a" }, { id: toId("1"), phrase: "other" }]) {
+    const { database } = await create([{ account: ACCOUNT, state: "published", publishedAt: 1, ...row }]);
+    const listed = await list(database, ACCOUNT, Option$None());
+    assert.deepEqual(listed, Result$Error(ListError$UnexpectedImage(row.id)));
   }
 });

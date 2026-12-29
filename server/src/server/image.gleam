@@ -13,6 +13,11 @@ pub fn key(id: ImageId) -> String {
   "i/" <> image_id.to_string(id) <> ".gif"
 }
 
+/// origin は、画像の URL の、スキームとホスト名
+pub fn url(origin: String, id: ImageId) -> String {
+  origin <> "/" <> key(id)
+}
+
 /// query は、先頭の ? を含む。ないときは空
 pub fn route(method: String, path: String, query: String) -> Action {
   case method, parse_path(path), query {

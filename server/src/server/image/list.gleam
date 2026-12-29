@@ -9,7 +9,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import server/platform/d1.{
-  type BatchError, type Database, Integer, Statement, Text, UnexpectedRows,
+  type BatchError, type Database, Integer, Statement, Text,
 }
 import server/platform/promise.{type Promise}
 
@@ -36,11 +36,31 @@ pub fn cursor_to_string(cursor: Cursor) -> String {
   int.to_string(cursor.published_at) <> "." <> image_id.to_string(cursor.id)
 }
 
+/// cursor_to_string が作る形だけを読む
 pub fn parse_cursor(text: String) -> Result(Cursor, Nil) {
   use #(published_at, id) <- result.try(string.split_once(text, on: "."))
   use published_at <- result.try(int.parse(published_at))
-  use id <- result.map(image_id.parse(id))
-  Cursor(published_at:, id:)
+  use id <- result.try(image_id.parse(id))
+  let cursor = Cursor(published_at:, id:)
+  // int.parse は「+1」や「01」も読み、大きすぎる数は丸めるので、元の文字列に戻るかを見る
+  case published_at >= 0 && cursor_to_string(cursor) == text {
+    True -> Ok(cursor)
+    False -> Error(Nil)
+  }
+}
+
+pub type ListError {
+  NotRead(error: BatchError)
+  /// ID か文言の名前の形が違う。id は、D1 にある文字列のまま
+  UnexpectedImage(id: String)
+}
+
+/// ログに書く文
+pub fn describe(error: ListError) -> String {
+  case error {
+    NotRead(error:) -> d1.describe(error)
+    UnexpectedImage(id:) -> id <> ": ID か文言の名前の形が違う"
+  }
 }
 
 /// 新しい順に 1 ページを返す。発行の途中の画像と、削除を始めた画像は入れない
@@ -48,7 +68,7 @@ pub fn list(
   database: Database,
   account_id: Int,
   after cursor: Option(Cursor),
-) -> Promise(Result(Page, BatchError)) {
+) -> Promise(Result(Page, ListError)) {
   let #(condition, values) = case cursor {
     None -> #("", [])
     Some(Cursor(published_at:, id:)) -> #(" AND (published_at, id) < (?2, ?3)", [
@@ -69,10 +89,8 @@ pub fn list(
     )
   let decoder = decode.at([0], decode.list(row_decoder()))
   use rows <- promise.map(d1.batch(database, [statement], decoder))
-  use rows <- result.try(rows)
-  use images <- result.map(
-    list.try_map(rows, to_image) |> result.replace_error(UnexpectedRows),
-  )
+  use rows <- result.try(rows |> result.map_error(NotRead))
+  use images <- result.map(list.try_map(rows, to_image))
   to_page(images)
 }
 
@@ -88,15 +106,18 @@ fn row_decoder() -> Decoder(Row) {
   decode.success(Row(id:, phrase:, published_at:, is_stopped:))
 }
 
-fn to_image(row: Row) -> Result(Image, Nil) {
-  use id <- result.try(image_id.parse(row.id))
-  use phrase <- result.map(phrase.from_name(row.phrase))
-  Image(
-    id:,
-    phrase:,
-    published_at: row.published_at,
-    is_stopped: row.is_stopped,
-  )
+fn to_image(row: Row) -> Result(Image, ListError) {
+  let image = {
+    use id <- result.try(image_id.parse(row.id))
+    use phrase <- result.map(phrase.from_name(row.phrase))
+    Image(
+      id:,
+      phrase:,
+      published_at: row.published_at,
+      is_stopped: row.is_stopped,
+    )
+  }
+  image |> result.replace_error(UnexpectedImage(id: row.id))
 }
 
 fn to_page(images: List(Image)) -> Page {

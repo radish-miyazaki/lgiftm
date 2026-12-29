@@ -25,6 +25,8 @@ export const readHeader = (request: Request, name: string): string => request.he
 
 export const query = (request: Request, name: string): string => new URL(request.url).searchParams.get(name) ?? "";
 
+export const hasQuery = (request: Request, name: string): boolean => new URL(request.url).searchParams.has(name);
+
 export const toForm = (fields: List<[string, string]>): string => new URLSearchParams([...fields]).toString();
 
 export async function exchange(
