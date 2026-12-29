@@ -28,7 +28,13 @@ const IMAGE_BINDINGS = new Map<unknown, string | undefined>([
   ["version-metadata", undefined],
   ["r2", "name"],
 ]);
-const API_BINDINGS = new Map([...IMAGE_BINDINGS, ["d1", "id"]]);
+const API_BINDINGS = new Map<unknown, string | undefined>([
+  ...IMAGE_BINDINGS,
+  ["d1", "id"],
+  // secret の値は Cloudflare だけに置くので、ビルドの結果には名前だけがある
+  ["secret", undefined],
+  ["text", "value"],
+]);
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
