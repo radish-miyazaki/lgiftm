@@ -25,15 +25,25 @@ export function parse(text: string): unknown {
 const fields = (value: unknown): Record<string, unknown> => (isObject(value) ? value : {});
 const readFlag = (value: unknown) => (typeof value === "boolean" ? value : undefined);
 
-// 表示してよいように、名前が決まっている真偽値と数と、destinations の件数だけを取り出す
-function readSampling(value: unknown): Record<string, unknown> {
-  const { destinations, ...rest } = fields(value);
-  const names = ["enabled", "head_sampling_rate", "invocation_logs", "persist"];
-  const entries = names.map((name) => [name, rest[name]] as const);
-  return {
-    ...Object.fromEntries(entries.filter(([, item]) => typeof item === "boolean" || typeof item === "number")),
-    ...(Array.isArray(destinations) && { destinations: destinations.length }),
-  };
+// 値を表示してよい項目。真偽値か数のときだけ出す
+const SHOWN = ["enabled", "head_sampling_rate", "invocation_logs", "persist"];
+// 応答の形が変わって、URL や ID が項目の名前になっても、出さないようにする
+const NAME = /^[a-z][a-z_]{0,39}$/;
+
+// ほかの項目は、値に何が入るか分からないので、名前だけを unknown に出す。名前の形も違えば、件数だけを unnamed に出す。
+// sections は、別に読む項目
+function readSampling(value: unknown, sections: string[] = []): Record<string, unknown> {
+  const shown: Record<string, unknown> = {};
+  const unknown: string[] = [];
+  for (const [name, item] of Object.entries(fields(value))) {
+    if (sections.includes(name)) continue;
+    if (SHOWN.includes(name) && (typeof item === "boolean" || typeof item === "number")) shown[name] = item;
+    else if (name === "destinations" && Array.isArray(item)) shown[name] = item.length;
+    else unknown.push(name);
+  }
+  const names = unknown.filter((name) => NAME.test(name));
+  const unnamed = unknown.length - names.length;
+  return { ...shown, ...(names.length > 0 && { unknown: names }), ...(unnamed > 0 && { unnamed }) };
 }
 
 function readId(value: unknown): string {
@@ -95,7 +105,7 @@ export function createCloudflare(
             workersDev: readFlag(subdomain["enabled"]),
             previews: readFlag(subdomain["previews_enabled"]),
             logs: {
-              ...readSampling(observability),
+              ...readSampling(observability, ["logs", "traces", "issues"]),
               ...{ logs: readSampling(logs), traces: readSampling(traces), issues: readSampling(issues) },
             },
           };

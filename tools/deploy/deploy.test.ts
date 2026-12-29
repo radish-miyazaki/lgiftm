@@ -228,9 +228,9 @@ test("Worker の設定から、開ける URL とログの設定だけを読み�
       name: "secret",
       subdomain: { enabled: true, previews_enabled: false },
       observability: {
-        ...{ enabled: true, head_sampling_rate: 1, other: true },
+        ...{ enabled: true, head_sampling_rate: 1, redact_query_string: true, other: "secret" },
         logs: { enabled: false, invocation_logs: "secret", persist: true, destinations: ["secret"] },
-        traces: { enabled: false, invocation_logs: false, destinations: [] },
+        traces: { enabled: false, invocation_logs: false, destinations: [], first: 1, second: { a: "secret" } },
         issues: { enabled: true, name: "secret" },
       },
     }),
@@ -239,10 +239,11 @@ test("Worker の設定から、開ける URL とログの設定だけを読み�
     workersDev: true,
     previews: false,
     logs: {
-      ...{ enabled: true, head_sampling_rate: 1 },
-      logs: { enabled: false, persist: true, destinations: 1 },
-      traces: { enabled: false, invocation_logs: false, destinations: 0 },
-      issues: { enabled: true },
+      ...{ enabled: true, head_sampling_rate: 1, unknown: ["redact_query_string", "other"] },
+      // 真偽値でない invocation_logs も、値は出さない
+      logs: { enabled: false, persist: true, destinations: 1, unknown: ["invocation_logs"] },
+      traces: { enabled: false, invocation_logs: false, destinations: 0, unknown: ["first", "second"] },
+      issues: { enabled: true, unknown: ["name"] },
     },
   });
   assert.deepEqual(calls, [["workers", "get", "--worker", "worker"]]);
@@ -250,6 +251,26 @@ test("Worker の設定から、開ける URL とログの設定だけを読み�
   const NONE = { workersDev: undefined, previews: undefined, logs: { logs: {}, traces: {}, issues: {} } };
   assert.deepEqual(await read({ subdomain: { previews_enabled: false } }), { ...NONE, previews: false });
   assert.deepEqual(await read({ subdomain: { enabled: "false" }, observability: null }), NONE);
+
+  // 応答の形が変わっても、値と、項目の名前ではないものは出さない
+  const odd = { destinations: null, logs: { enabled: true }, list: ["secret"] };
+  assert.deepEqual((await read({ subdomain: {}, observability: { logs: odd } })).logs["logs"], {
+    unknown: ["destinations", "logs", "list"],
+  });
+  const names = [
+    "https://worker.secret.workers.dev",
+    "0123456789abcdef0123456789abcdef",
+    "##[add-mask]x",
+    "a\nb",
+    "a\n",
+    "a".repeat(41),
+    "",
+  ];
+  const { logs } = await read({
+    subdomain: {},
+    observability: Object.fromEntries([...names, "a".repeat(40)].map((name) => [name, true])),
+  });
+  assert.deepEqual(logs, { ...NONE.logs, unknown: ["a".repeat(40)], unnamed: names.length });
 });
 
 test("Worker の設定を読めなければ、3 回まで試す", async () => {
