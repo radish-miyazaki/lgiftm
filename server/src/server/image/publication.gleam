@@ -1,6 +1,9 @@
 //// 画像の発行を進めてよいかを決める
 
 import core/image_id.{type ImageId}
+import server/image/state.{
+  type State, Deleting, Preparing, Published, Resuming, Stopping,
+}
 import server/platform/d1.{type BatchError}
 
 pub type Reservation {
@@ -22,21 +25,22 @@ pub type ReservationError {
   ReservationFailed(error: BatchError)
 }
 
-/// 同じ番号の行があるときに、続きから進めてよいかを決める
+/// 同じ番号の行があるときに、続きから進めてよいかを決める。is_same_image は、文言と長さが前と同じか
 pub fn resume(
   id id: ImageId,
-  state state: String,
-  is_same_size is_same_size: Bool,
+  state state: State,
+  is_same_image is_same_image: Bool,
   is_allowed is_allowed: Bool,
   is_stopped is_stopped: Bool,
 ) -> Result(Reservation, ReservationError) {
-  case is_same_size, state {
-    False, _ | _, "deleting" -> Error(KeyUsed)
-    True, "preparing" if !is_allowed -> Error(NotAllowed)
-    True, "preparing" if is_stopped -> Error(Stopped)
-    True, "preparing" -> Ok(Prepared(id:))
+  case is_same_image, state {
+    False, _ | True, Deleting -> Error(KeyUsed)
+    True, Preparing if !is_allowed -> Error(NotAllowed)
+    True, Preparing if is_stopped -> Error(Stopped)
+    True, Preparing -> Ok(Prepared(id:))
     // 運営者が表示を止めた画像も、発行は終わっている
-    True, _ -> Ok(AlreadyPublished(id:))
+    True, Published | True, Stopping | True, state.Stopped | True, Resuming ->
+      Ok(AlreadyPublished(id:))
   }
 }
 
@@ -63,13 +67,52 @@ pub type RunError {
   RunFailed(error: BatchError)
 }
 
-pub fn refuse_run(
-  is_preparing is_preparing: Bool,
-  is_running is_running: Bool,
-) -> RunError {
-  case is_preparing, is_running {
-    False, _ -> NotPreparing
-    _, True -> Running
-    _, False -> TooManyTries
+pub fn refuse_run(state state: State, is_running is_running: Bool) -> RunError {
+  case state {
+    Preparing if is_running -> Running
+    Preparing -> TooManyTries
+    Published | Stopping | state.Stopped | Resuming | Deleting -> NotPreparing
+  }
+}
+
+/// 画像を置いた後で、公開中にできなかった理由
+pub type CompletionError {
+  PermissionLost
+  /// 発行が止まったか、上限の設定がなくなった
+  PublishingStopped
+  /// 時間がたって、別の実行に引き継がれた
+  TakenOver
+  /// 削除か、片付けが始まった
+  Deleted
+  /// 公開中にできたかは、同じ番号で送り直すと分かる
+  CompletionFailed(error: BatchError)
+}
+
+/// 実行を続けてよいかを決める。is_current は、行に残る番号が、この実行のものか
+pub fn check_run(
+  state state: State,
+  is_current is_current: Bool,
+) -> Result(Nil, CompletionError) {
+  case state {
+    Preparing if is_current -> Ok(Nil)
+    Preparing | Published | Stopping | state.Stopped | Resuming ->
+      Error(TakenOver)
+    Deleting -> Error(Deleted)
+  }
+}
+
+/// 公開中にする SQL を実行した後の行から、結果を決める
+pub fn complete(
+  state state: State,
+  is_current is_current: Bool,
+  is_allowed is_allowed: Bool,
+) -> Result(Nil, CompletionError) {
+  case state {
+    // 引き継いだ実行が、先に同じ画像を公開中にしたときも、発行は終わっている
+    Published | Stopping | state.Stopped | Resuming -> Ok(Nil)
+    Deleting -> Error(Deleted)
+    Preparing if !is_current -> Error(TakenOver)
+    Preparing if !is_allowed -> Error(PermissionLost)
+    Preparing -> Error(PublishingStopped)
   }
 }

@@ -8,6 +8,8 @@ import {
   Result$Ok$0,
 } from "../../build/dev/javascript/server/gleam.mjs";
 import {
+  CompletionError$CompletionFailed$error,
+  CompletionError$isCompletionFailed,
   type Reservation$,
   type ReservationError$,
   ReservationError$isReservationFailed,
@@ -60,10 +62,18 @@ export const endRun = async (database: Database, { id, runId }: { id: string; ru
 
 type Published = { id: string; runId: string; width: number; height: number; frameCount: number; now: number };
 
-export const publish = async (
+// 公開中にできたか
+export async function publish(
   database: Database,
   { id, runId, width, height, frameCount, now }: Published,
-): Promise<boolean> => unwrap(await record.publish(database, toId(id), runId, width, height, frameCount, now));
+): Promise<boolean> {
+  const result = await record.publish(database, toId(id), runId, width, height, frameCount, now);
+  const error = Result$isOk(result) ? undefined : Result$Error$0(result)!;
+  if (error && CompletionError$isCompletionFailed(error)) {
+    return unwrap(Result$Error(CompletionError$CompletionFailed$error(error)));
+  }
+  return error === undefined;
+}
 
 export const reject = async (
   database: Database,

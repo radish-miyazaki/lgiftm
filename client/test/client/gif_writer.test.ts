@@ -5,7 +5,7 @@ import {
   frame_count,
   height as heightOf,
   width as widthOf,
-} from "../../../server/build/dev/javascript/server/server/gif.mjs";
+} from "../../../server/build/dev/javascript/server/server/image/gif.mjs";
 import { BitArray$BitArray, Result$isOk, Result$Ok$0 } from "../../../server/build/dev/javascript/server/gleam.mjs";
 import { compose, type Gif, read } from "../../src/client/gif/gif_reader.ts";
 import { type Options, type Picture, write } from "../../src/client/gif/gif_writer.ts";

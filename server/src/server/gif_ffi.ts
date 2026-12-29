@@ -19,7 +19,7 @@ import {
   type Reading$,
   Reading$Invalid,
   Reading$Section,
-} from "./gif.mjs";
+} from "./image/gif.mjs";
 
 const encode = (text: string) => new TextEncoder().encode(text);
 

@@ -83,6 +83,21 @@ test("同じ番号を送り直しても、枠は 1 つしか使わない", async
   assert.deepEqual(await usage(), [[["2026-01-31", 1]], [1, 10]]);
 });
 
+test("同じ番号で、文言か容量を変えて送ると、発行の途中でも、発行した後でも断る", async () => {
+  const { database, reserve, usage } = await create();
+  await reserve("a", { requestKey: "k" });
+  for (const state of ["preparing", "published"]) {
+    if (state === "published") {
+      await startRun(database, { id: "a", runId: "r", now: NOW });
+      assert.equal(await publish(database, { id: "a", runId: "r", ...GIF, now: NOW }), true);
+    }
+    assert.equal(show(await reserve("b", { requestKey: "k", phrase: "approved" })), "KeyUsed", state);
+    assert.equal(show(await reserve("b", { requestKey: "k", bytes: 11 })), "KeyUsed", state);
+    assert.equal(Result$isOk(await reserve("b", { requestKey: "k" })), true, state);
+  }
+  assert.deepEqual(await usage(), [[["2026-01-31", 1]], [1, 10]]);
+});
+
 test("ほかのアカウントの同じ番号とは別の画像にし、枚数も別に数える", async () => {
   const { reserve, exec } = await create();
   await exec("UPDATE accounts SET is_allowed = 1");
