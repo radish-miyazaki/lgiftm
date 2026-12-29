@@ -8,8 +8,8 @@ import gleam/result
 import gleam/string
 import server/image/gif.{type Gif}
 import server/image/publication.{
-  type CompletionError, type ReservationError, type RunError, AlreadyPublished,
-  NotPreparing, Prepared, RunFailed, Running, TooManyTries,
+  type CompletionError, type Reservation, type ReservationError, type RunError,
+  AlreadyPublished, NotPreparing, Prepared, RunFailed, Running, TooManyTries,
 }
 import server/image/record
 import server/platform/d1.{type BatchError, type Database}
@@ -50,7 +50,12 @@ pub type PublishError {
   NotCompleted(error: CompletionError)
 }
 
-/// 画像を置く処理。GIF を確かめてから公開用の bucket に置き、確かめた GIF を返す。
+/// 発行の 1 回の実行。run_id は、実行ごとに変わる値
+pub type Run {
+  Run(id: ImageId, run_id: String, request: record.Request)
+}
+
+/// 画像を公開用に置く処理。検査前の bucket にある GIF を確かめてから公開用の bucket に置き、確かめた GIF を返す。
 /// 公開用の bucket に写す前に check_run を呼び、断られたら、写さずに Interrupted を返す。
 /// 検査前の画像を消す前にも check_run を呼び、断られたら、消さずに残す。このときは、置いた結果をそのまま返す
 pub type Store =
@@ -97,66 +102,58 @@ fn is_hexadecimal(text: String) -> Bool {
   string.to_graphemes(text) |> list.all(string.contains("0123456789abcdef", _))
 }
 
-/// 枠を取り、画像を置き、公開中にする。前に発行が終わっていれば、置かずに、その ID を返す。
+pub fn request(draft: Draft) -> record.Request {
+  draft.request
+}
+
+/// 枠を取り、実行を始める。Prepared なら、画像を検査前の bucket に置いて、finish を呼ぶ。
+/// request には、draft で確かめた値を渡す。ここでは確かめ直さない。
 /// now は、呼んだ時点の、1970 年からの秒数（UTC）を返す関数
-pub fn publish(
+pub fn start(
   database: Database,
-  draft: Draft,
-  store store: Store,
+  request: record.Request,
+  run_id run_id: String,
   now now: fn() -> Int,
-) -> Promise(Result(ImageId, PublishError)) {
+) -> Promise(Result(Reservation, PublishError)) {
   let new_id = image_id.create(secret.create_byte)
   use reservation <- promise.try(
-    record.reserve(database, new_id, draft.request, now: now())
+    record.reserve(database, new_id, request, now: now())
     |> promise.map_error(NotReserved),
   )
   case reservation {
-    AlreadyPublished(id:) -> promise.resolve(Ok(id))
-    Prepared(id:) -> run(database, id, draft.request, store, now)
-  }
-}
-
-fn run(
-  database: Database,
-  id: ImageId,
-  request: record.Request,
-  store: Store,
-  now: fn() -> Int,
-) -> Promise(Result(ImageId, PublishError)) {
-  let run_id = secret.create()
-  use started <- promise.chain(record.start_run(
-    database,
-    id,
-    run_id:,
-    now: now(),
-  ))
-  case started {
-    Ok(Nil) -> {
-      let check_run = fn() { record.check_run(database, id, run_id:) }
-      // 予想していない例外でも、実行を終える
-      use stored <- promise.chain(
-        promise.attempt(fn() { store(id, request, check_run) }, fn(reason) {
-          Error(StoreFailed(reason:))
-        }),
-      )
-      finish(database, id, run_id, stored, now)
+    AlreadyPublished(id: _) -> promise.resolve(Ok(reservation))
+    Prepared(id:) -> {
+      let started = record.start_run(database, id, run_id:, now: now())
+      use started <- promise.chain(started)
+      case started {
+        Ok(Nil) -> promise.resolve(Ok(reservation))
+        // 応答だけが失敗し、始まっていることがあるので、終えてから返す
+        Error(RunFailed(error: _) as error) ->
+          record.end_run(database, id, run_id:) |> fail(NotStarted(error))
+        Error(Running as error)
+        | Error(TooManyTries as error)
+        | Error(NotPreparing as error) ->
+          promise.resolve(Error(NotStarted(error)))
+      }
     }
-    // 応答だけが失敗し、始まっていることがあるので、終えてから返す
-    Error(RunFailed(error: _) as error) ->
-      record.end_run(database, id, run_id:) |> fail(NotStarted(error))
-    Error(Running as error)
-    | Error(TooManyTries as error)
-    | Error(NotPreparing as error) -> promise.resolve(Error(NotStarted(error)))
   }
 }
 
-fn finish(
+/// 画像を公開用に置き、公開中にする。できなければ、実行を終える
+pub fn finish(
   database: Database,
-  id: ImageId,
-  run_id: String,
-  stored: Result(Gif, StoreError),
-  now: fn() -> Int,
-) -> Promise(Result(ImageId, PublishError)) {
+  run: Run,
+  store store: Store,
+  now now: fn() -> Int,
+) -> Promise(Result(Nil, PublishError)) {
+  let Run(id:, run_id:, request:) = run
+  let check_run = fn() { record.check_run(database, id, run_id:) }
+  // 予想していない例外でも、実行を終える
+  use stored <- promise.chain(
+    promise.attempt(fn() { store(id, request, check_run) }, fn(reason) {
+      Error(StoreFailed(reason:))
+    }),
+  )
   case stored {
     Ok(gif) -> {
       use completed <- promise.chain(record.publish(
@@ -169,7 +166,7 @@ fn finish(
         now: now(),
       ))
       case completed {
-        Ok(Nil) -> promise.resolve(Ok(id))
+        Ok(Nil) -> promise.resolve(Ok(Nil))
         Error(error) ->
           record.end_run(database, id, run_id:) |> fail(NotCompleted(error))
       }
@@ -187,15 +184,28 @@ fn finish(
   }
 }
 
-// 実行を終えられなくても、時間がたてば引き継げるので、発行できなかった理由のほうを返す
+/// どこまで進んだか分からない実行を終える。公開中になっていれば、何も変えない
+pub fn abort(
+  database: Database,
+  request: record.Request,
+  run_id run_id: String,
+) -> Promise(Nil) {
+  record.end_run_of(database, request, run_id:) |> promise.map(log_if_running)
+}
+
 fn fail(
   ended: Promise(Result(Nil, BatchError)),
   error: PublishError,
-) -> Promise(Result(ImageId, PublishError)) {
+) -> Promise(Result(a, PublishError)) {
   use ended <- promise.map(ended)
+  log_if_running(ended)
+  Error(error)
+}
+
+// 実行を終えられなくても、時間がたてば引き継げるので、発行できなかった理由のほうを返す
+fn log_if_running(ended: Result(Nil, BatchError)) -> Nil {
   case ended {
     Ok(Nil) -> Nil
     Error(reason) -> log.error("発行の実行を終えられない", d1.describe(reason))
   }
-  Error(error)
 }

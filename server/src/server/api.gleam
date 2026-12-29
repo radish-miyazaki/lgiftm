@@ -161,13 +161,7 @@ fn answer(
     }
     PublishImage -> {
       use account_id <- require_account(request, database)
-      publish_request.publish(
-        request,
-        account_id,
-        database,
-        destination,
-        now: clock.seconds,
-      )
+      publish_request.publish(request, account_id, database, destination)
     }
     DeleteImage(id:) -> {
       use account_id <- require_account(request, database)
