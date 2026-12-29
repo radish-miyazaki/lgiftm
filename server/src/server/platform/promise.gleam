@@ -28,6 +28,18 @@ pub fn map_error(
 @external(javascript, "./promise.ts", "rescue")
 pub fn rescue(promise: Promise(a), with convert: fn(String) -> a) -> Promise(a)
 
+/// run を呼び、すぐに出た例外も、途中の例外も、値に直す
+pub fn attempt(
+  run: fn() -> Promise(a),
+  with convert: fn(String) -> a,
+) -> Promise(a) {
+  let promise = {
+    use Nil <- chain(resolve(Nil))
+    run()
+  }
+  rescue(promise, convert)
+}
+
 /// 成功したら next に進み、失敗したらそこで終える
 pub fn try(
   promise: Promise(Result(a, e)),

@@ -42,3 +42,9 @@ pub fn try_stops_after_error_test() {
   use result <- promise.map(promise)
   assert result == Error("stop")
 }
+
+pub fn attempt_test() {
+  let run = fn() { promise.resolve(Ok(1)) }
+  use result <- promise.map(promise.attempt(run, Error))
+  assert result == Ok(1)
+}
