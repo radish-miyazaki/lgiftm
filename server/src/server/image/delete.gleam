@@ -2,7 +2,7 @@
 
 import core/image_id.{type ImageId}
 import gleam/list
-import server/image
+import server/delivery
 import server/image/record
 import server/image/upload
 import server/platform/d1.{type BatchError, type Database}
@@ -35,8 +35,8 @@ pub fn buckets(
   uploads uploads: Bucket,
 ) -> Buckets {
   Buckets(
-    public: fn(id) { r2.delete(public, image.key(id)) },
-    stopped: fn(id) { r2.delete(stopped, image.key(id)) },
+    public: fn(id) { r2.delete(public, delivery.key(id)) },
+    stopped: fn(id) { r2.delete(stopped, delivery.key(id)) },
     uploads: fn(id) { r2.delete(uploads, upload.key(id)) },
   )
 }
