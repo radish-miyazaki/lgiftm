@@ -169,7 +169,7 @@ test("書き出した GIF の容量を出す", async (t) => {
   t.after(() => (parts = before));
   parts = [new Uint8Array(1_000_000), new Uint8Array(230_000)];
   const page = await start(t, []);
-  assert.ok(page.shows("作成しました（1.23\u00a0MB）。"));
+  assert.ok(page.shows("作成しました（1.23\u00a0MB）"));
 });
 
 test("書き出すたびに、新しい番号にする", async (t) => {
@@ -185,7 +185,7 @@ test("断られた理由の名前を読み、読めない応答は、確かめ�
   const unknown = "公開できたか確認できませんでした";
   for (const [answer, text] of [
     [refuse("not-allowed", 403), "招待された人だけです"],
-    [refuse("stopped", 503), "停止しています"],
+    [refuse("stopped", 503), "新しい画像は公開できません"],
     [refuse("unknown-name", 500), unknown],
     [() => new Response(null, { status: 403 }), unknown],
     [() => new Response("<html>", { status: 429 }), unknown],

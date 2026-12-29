@@ -60,6 +60,33 @@ fn shows(page: Page, text: String) -> Bool {
   query.has(simulate.view(page), query.text(text))
 }
 
+fn shows_notice(page: Page, title: String, detail: String) -> Bool {
+  has_lines(page, title, detail) && !has_error(page)
+}
+
+fn shows_error(page: Page, title: String, detail: String) -> Bool {
+  has_lines(page, title, detail) && has_error(page)
+}
+
+/// 1 行目と補足が、この順に出ているか。detail が空の文字列なら、補足は出ていないか
+fn has_lines(page: Page, title: String, detail: String) -> Bool {
+  let lines =
+    query.element(query.class("message"))
+    |> query.descendant(query.tag("p"))
+    |> query.find_all(in: simulate.view(page))
+  let is_title = query.matches(_, query.text(title))
+  // エラーの色のクラスが付いていれば、合わない
+  let is_detail = query.matches(
+    _,
+    query.and(query.attribute("class", "detail"), query.text(detail)),
+  )
+  case lines {
+    [first] -> is_title(first) && detail == ""
+    [first, second] -> is_title(first) && is_detail(second)
+    _ -> False
+  }
+}
+
 fn has_button(page: Page, label: String) -> Bool {
   case query.find(simulate.view(page), button(label)) {
     Ok(_) -> True
@@ -108,11 +135,8 @@ pub fn still_image_has_no_controls_test() {
 pub fn file_name_is_shown_as_it_is_test() {
   let name = "5 の山を、\n「夜」を 2026-12-29 10.30.png"
   use #(notice, text) <- list.each([
-    #(page.Opening(name:), "」を読み込んでいます。"),
-    #(
-      page.FailedToOpen(name:, error: open_error.Broken),
-      "」: ファイルが壊れているため、読み込めませんでした。",
-    ),
+    #(page.Opening(name:), "」を読み込んでいます"),
+    #(page.FailedToOpen(name:, error: open_error.Broken), "」を読み込めませんでした"),
   ])
   let model = page.Model(image: None, notice: Some(notice), account: LoggedOut)
   assert query.has(page.view(model), query.text("「" <> name <> text))
@@ -125,9 +149,10 @@ pub fn failure_keeps_previous_image_test() {
     |> simulate.message(page.PlayerFailedToOpen("b.svg", open_error.Unsupported))
   assert shows(page, "a.gif")
   assert has_button(page, stop)
-  assert shows(
+  assert shows_error(
     page,
-    "「b.svg」: この形式には対応していません。GIF、PNG、JPEG、WebP\u{a0}のいずれかを選択してください。",
+    "「b.svg」を読み込めませんでした",
+    "対応していない形式です。GIF、PNG、JPEG、WebP\u{a0}を選択してください。",
   )
 }
 
@@ -167,6 +192,7 @@ pub fn playing_stops_when_frame_is_not_shown_test() {
     |> simulate.message(page.PlayerFailedToShowFrame)
   assert has_button(page, play)
   assert { simulate.model(page) }.notice == Some(page.FailedToPlay)
+  assert shows_error(page, "再生を停止しました", "次のフレームを表示できませんでした。")
 
   let page = simulate.click(page, on: button(play))
   assert { simulate.model(page) }.notice == None
@@ -208,13 +234,14 @@ pub fn image_is_exported_test() {
   let page = simulate.click(page, on: query.element(query.class("export")))
   assert { simulate.model(page) }.notice == Some(page.Exporting)
   assert is_disabled(page)
+  assert shows_notice(page, "GIF\u{a0}を作成しています", "")
 
   let exported =
     simulate.message(
       page,
       page.PlayerExportedGif(exported_gif(bytes: 4_990_001, frame_count: 1)),
     )
-  assert shows(exported, "GIF\u{a0}を作成しました（5.00\u{a0}MB）。")
+  assert shows_notice(exported, "GIF\u{a0}を作成しました（5.00\u{a0}MB）", "")
   assert query.has(
     simulate.view(exported),
     query.and(
@@ -226,6 +253,7 @@ pub fn image_is_exported_test() {
 
   let failed = simulate.message(page, page.PlayerFailedToExport)
   assert { simulate.model(failed) }.notice == Some(page.FailedToExport)
+  assert shows_error(failed, "GIF\u{a0}を作成できませんでした", "画像を選択し直してから、もう一度お試しください。")
   let cancelled = simulate.message(page, page.UserCancelledExporting)
   assert { simulate.model(cancelled) }.notice == None
 }
@@ -280,27 +308,16 @@ pub fn publish_button_is_shown_only_when_logged_in_test() {
 }
 
 pub fn publish_button_is_disabled_when_gif_exceeds_limit_test() {
-  use #(bytes, frame_count, text) <- list.each([
-    #(
-      limit.max_gif_bytes,
-      limit.max_gif_frames,
-      "GIF\u{a0}を作成しました（5.00\u{a0}MB）。",
-    ),
-    #(
-      limit.max_gif_bytes + 1,
-      1,
-      "GIF\u{a0}を作成しました（5.01\u{a0}MB）。5\u{a0}MB\u{a0}を超えているため、公開できません。",
-    ),
-    #(
-      1,
-      limit.max_gif_frames + 1,
-      "GIF\u{a0}を作成しました（0.01\u{a0}MB）。フレーム数が 300\u{a0}を超えているため、公開できません。",
-    ),
+  use #(bytes, frame_count, size, reason) <- list.each([
+    #(limit.max_gif_bytes, limit.max_gif_frames, "5.00", ""),
+    #(limit.max_gif_bytes + 1, 1, "5.01", "5\u{a0}MB\u{a0}を超えているため、公開できません。"),
+    #(1, limit.max_gif_frames + 1, "0.01", "フレーム数が 300\u{a0}を超えているため、公開できません。"),
+    #(0, 1, "0.00", "この GIF\u{a0}は公開できません。"),
   ])
   let page = start_with_exported_gif(exported_gif(bytes:, frame_count:))
-  assert shows(page, text)
-  assert publish_button(page)
-    == Ok(bytes <= limit.max_gif_bytes && frame_count <= limit.max_gif_frames)
+  let title = "GIF\u{a0}を作成しました（" <> size <> "\u{a0}MB）"
+  assert shows_notice(page, title, reason)
+  assert publish_button(page) == Ok(reason == "")
   assert shows(page, "ダウンロード")
 }
 
@@ -309,6 +326,7 @@ pub fn other_operations_wait_for_publishing_test() {
   let page = start_with_exported_gif(gif) |> click_publish
   let model = simulate.model(page)
   assert model.notice == Some(page.Publishing)
+  assert shows_notice(page, "公開しています", "このページを閉じないでください。")
   assert publish_button(page) == Error(Nil)
   assert is_disabled(page)
   assert has_disabled(page, query.tag("input"))
@@ -329,7 +347,7 @@ pub fn published_url_is_shown_test() {
     start_with_exported_gif(gif)
     |> click_publish
     |> simulate.message(page.ApiPublishedGif(gif:, url:))
-  assert shows(page, "公開しました: " <> url)
+  assert shows_notice(page, "公開しました: " <> url, "")
   assert shows(page, url)
   assert shows(page, "ダウンロード")
   assert publish_button(page) == Error(Nil)
@@ -344,39 +362,42 @@ pub fn published_url_is_shown_test() {
 
 pub fn publish_failure_is_shown_test() {
   let again = "もう一度「公開する」を押してください。"
-  use #(error, text, can_retry) <- list.each([
-    #(
-      publish.RequestFailed,
-      "公開できたか確認できませんでした。" <> again <> "すでに公開されている場合は、その URL\u{a0}を表示します。",
-      True,
-    ),
-    #(Refused(publish_failure.InvalidRequest), "この GIF は公開できません。", False),
-    #(Refused(publish_failure.InvalidGif), "この GIF は公開できません。", False),
+  let failed = "公開できませんでした"
+  let unpublishable = "この GIF\u{a0}は公開できません。"
+  let stopped = "現在、新しい画像は公開できません"
+  use #(error, title, detail, can_retry) <- list.each([
+    #(publish.RequestFailed, "公開できたか確認できませんでした", again <> "二重には公開されません。", True),
+    #(Refused(publish_failure.InvalidRequest), failed, unpublishable, False),
+    #(Refused(publish_failure.InvalidGif), failed, unpublishable, False),
     #(
       Refused(publish_failure.TooLarge),
+      failed,
       "5\u{a0}MB\u{a0}を超えているため、公開できません。",
       False,
     ),
     #(
       Refused(publish_failure.NotLoggedIn),
-      "ログインの有効期限が切れています。別のタブでこのページを開いてログインしてから、" <> again,
+      "ログインの有効期限が切れています",
+      "別のタブでログインしてから、" <> again,
       True,
     ),
-    #(Refused(publish_failure.NotAllowed), "画像を公開できるのは、招待された人だけです。", True),
+    #(Refused(publish_failure.NotAllowed), "画像を公開できるのは、招待された人だけです", "", True),
     #(
       Refused(publish_failure.DailyLimitReached),
-      "今日はこれ以上公開できません。日本時間の 0\u{a0}時を過ぎると、また公開できます。",
+      "今日はこれ以上公開できません",
+      "日本時間の 0\u{a0}時を過ぎると、また公開できます。",
       True,
     ),
-    #(Refused(publish_failure.TotalLimitReached), "現在、画像の公開を停止しています。", True),
-    #(Refused(publish_failure.Stopped), "現在、画像の公開を停止しています。", True),
+    #(Refused(publish_failure.TotalLimitReached), stopped, "", True),
+    #(Refused(publish_failure.Stopped), stopped, "", True),
     #(
       Refused(publish_failure.Running),
-      "前の公開処理が続いています。しばらく待ってから、" <> again,
+      "前の公開処理が続いています",
+      "しばらく待ってから、" <> again,
       True,
     ),
-    #(Refused(publish_failure.KeyUsed), "公開できませんでした。" <> again, True),
-    #(Refused(publish_failure.Failed), "公開できませんでした。" <> again, True),
+    #(Refused(publish_failure.KeyUsed), failed, again, True),
+    #(Refused(publish_failure.Failed), failed, again, True),
   ])
   let gif = exported_gif(bytes: 1, frame_count: 1)
   let next = ExportedGif(..gif, request_key: "b")
@@ -384,8 +405,7 @@ pub fn publish_failure_is_shown_test() {
     start_with_exported_gif(gif)
     |> click_publish
     |> simulate.message(page.ApiFailedToPublish(gif: next, error:))
-  assert shows(page, text)
-  assert has_error(page)
+  assert shows_error(page, title, detail)
   assert shows(page, "ダウンロード")
   assert publish_button(page) == Ok(can_retry)
   assert !is_disabled(page)
@@ -441,7 +461,7 @@ pub fn account_button_follows_session_test() {
   let unchecked = check(Error(RequestFailed))
   assert account_button(unchecked) == Ok(#("GitHub でログイン", False))
   assert { simulate.model(unchecked) }.account == Unchecked
-  assert shows(unchecked, "ログインの状態を確認できませんでした。")
+  assert shows_error(unchecked, "ログインの状態を確認できませんでした", "")
 }
 
 // 画面を離れると消えるので、画像を開いている間は出さない
@@ -495,7 +515,7 @@ pub fn login_starts_once_test() {
   let failed =
     simulate.message(page, page.ApiStartedLogin(Error(RequestFailed)))
   assert account_button(failed) == Ok(#("GitHub でログイン", False))
-  assert shows(failed, "ログインを開始できませんでした。時間をおいて、もう一度お試しください。")
+  assert shows_error(failed, "ログインを開始できませんでした", "時間をおいて、もう一度お試しください。")
 }
 
 pub fn late_message_keeps_account_test() {
@@ -560,7 +580,7 @@ pub fn logout_test() {
   let failed =
     simulate.message(page, page.ApiEndedSession(Error(RequestFailed)))
   assert account_button(failed) == Ok(#("ログアウト", False))
-  assert shows(failed, "ログアウトできませんでした。もう一度お試しください。")
+  assert shows_error(failed, "ログアウトできませんでした", "もう一度お試しください。")
 }
 
 pub fn logout_pause_keeps_other_account_test() {
@@ -596,17 +616,23 @@ pub fn account_failure_keeps_other_operation_test() {
 }
 
 pub fn login_failure_is_shown_test() {
-  use #(name, text, is_error) <- list.each([
+  use #(name, title, detail, is_error) <- list.each([
     // 本人が選んだことなので、エラーの色を付けない
-    #("cancelled", "ログインをキャンセルしました。", False),
-    #("not-started", "ログインを確認できませんでした。もう一度ログインしてください。", True),
-    #("failed", "ログインできませんでした。もう一度お試しください。", True),
-    #("too-many-tries", "ログインの試行回数が多すぎます。しばらくしてから、もう一度お試しください。", True),
-    #("not-invited", "画像を公開できるのは、招待された人だけです。", True),
+    #("cancelled", "ログインをキャンセルしました", "", False),
+    #("not-started", "ログインを確認できませんでした", "もう一度ログインしてください。", True),
+    #("failed", "ログインできませんでした", "もう一度お試しください。", True),
+    #("too-many-tries", "ログインの試行回数が多すぎます", "しばらくしてから、もう一度お試しください。", True),
+    #("not-invited", "画像を公開できるのは、招待された人だけです", "", True),
   ])
   let page = start() |> simulate.message(page.UserOpenedPage(name))
-  assert shows(page, text)
-  assert has_error(page) == is_error
+  case is_error {
+    True -> {
+      assert shows_error(page, title, detail)
+    }
+    False -> {
+      assert shows_notice(page, title, detail)
+    }
+  }
 }
 
 pub fn login_failure_remains_after_check_test() {

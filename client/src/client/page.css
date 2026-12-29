@@ -42,7 +42,8 @@ footer.bar {
 }
 
 .name,
-.time {
+.time,
+.detail {
   color: var(--muted);
   font-size: 0.875rem;
 }
@@ -176,7 +177,6 @@ svg {
 .hint {
   max-width: 32rem;
   padding: 1rem;
-  color: var(--muted);
   text-align: center;
 }
 
@@ -202,7 +202,7 @@ svg {
   border-top: 1px solid var(--line);
 }
 
-.notice p {
+.message {
   padding: 0.5rem 1rem;
   overflow-wrap: anywhere;
 }

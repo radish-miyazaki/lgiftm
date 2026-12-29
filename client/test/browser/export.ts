@@ -192,7 +192,7 @@ const findBrokenLayouts = (page: Page, screens: string[]) =>
             range.setEnd(node, index + letter.length);
             const box = range.getBoundingClientRect();
             if (box.width === 0) continue;
-            if (box.top >= bottom && /[をの、。」）]/.test(letter)) problems.push(node.nodeValue!.slice(index));
+            if (box.top >= bottom && /[をのは、。」）]/.test(letter)) problems.push(node.nodeValue!.slice(index));
             bottom = box.bottom - 1;
           }
         }
@@ -310,7 +310,7 @@ for (const [type, viewports] of [
 
       test(`GIF を開き、プレビューと同じ見た目の GIF を保存する: ${size}`, async () => {
         const { page, problems, requests } = await openPage(browser, viewport, "reduce");
-        await page.getByText("ここにドロップしてください").waitFor();
+        await page.getByText("ここにドロップ").waitFor();
         // ログインを押したことがなければ、API に聞かない
         assert.deepEqual(
           requests.filter((request) => request.includes("/api/")),
@@ -343,7 +343,7 @@ for (const [type, viewports] of [
 
       test(`ログインできずに戻った理由を、1 回だけ出す: ${size}`, async () => {
         const { page, problems } = await openPage(browser, viewport, "reduce", "/?login=not-invited");
-        const notice = page.getByText("画像を公開できるのは、招待された人だけです。");
+        const notice = page.getByText("画像を公開できるのは、招待された人だけです");
         await notice.waitFor();
         assert.equal(page.url(), `${origin}/`);
         assert.deepEqual(await measureOverflow(page), [0, 0]);
@@ -400,7 +400,7 @@ for (const [type, viewports] of [
     test("狭い画面でも、言葉の途中で折り返さず、行を助詞で始めず、ボタンを重ねない", async () => {
       const { page, problems } = await openPage(browser, PC, "reduce");
       const screens = createScreens();
-      for (const width of [320, 360, 390]) {
+      for (const width of [320, 360, 390, 1440]) {
         await page.setViewportSize({ width, height: 844 });
         assert.deepEqual(await findBrokenLayouts(page, screens), [], String(width));
       }
@@ -442,7 +442,7 @@ for (const [type, viewports] of [
         for (const width of widths) {
           await page.setViewportSize({ width, height: 844 });
           assert.deepEqual(await measureOverflow(page), [0, 0], String(width));
-          const text = await page.locator(".notice p").boundingBox();
+          const text = await page.locator(".message").boundingBox();
           const download = await page.getByRole("link", { name: "ダウンロード" }).boundingBox();
           assert.ok(text && download);
           assert.ok(text.x >= 0 && text.x + text.width <= width, String(width));
@@ -499,7 +499,7 @@ for (const [type, viewports] of [
         [1440, true],
       ] as const) {
         await page.setViewportSize({ width, height: 844 });
-        const [text, link] = await page.locator(".notice p").evaluate((paragraph) =>
+        const [text, link] = await page.locator(".message p").evaluate((paragraph) =>
           [paragraph.firstChild!, paragraph.querySelector(".url")!.firstChild!].map((node) => {
             const range = document.createRange();
             range.selectNodeContents(node);
