@@ -165,6 +165,9 @@ function createScreens(): string[] {
 const findBrokenLayouts = (page: Page, screens: string[]) =>
   page.evaluate((screens) => {
     const problems: string[] = [];
+    // Firefox は x と width を別々に丸めるので、足した right が 0.0001px ほどずれる。
+    // 部品の位置は 1/60px か 1/64px の単位で決まるので、重なりとはみ出しは、この幅より必ず大きい
+    const rounding = 0.01;
     for (const screen of screens) {
       document.querySelector("#app")!.innerHTML = screen;
       const texts = document.createTreeWalker(document.querySelector("#app")!, NodeFilter.SHOW_TEXT);
@@ -203,7 +206,8 @@ const findBrokenLayouts = (page: Page, screens: string[]) =>
           const box = part.getBoundingClientRect();
           if (box.width === 0) continue;
           const isStacked = selector === ".notice" && getComputedStyle(part.parentElement!).flexDirection === "column";
-          if (box.left < (isStacked ? 0 : left) || box.right > innerWidth) problems.push(part.outerHTML);
+          const isOverlapped = box.left < (isStacked ? 0 : left) - rounding;
+          if (isOverlapped || box.right > innerWidth + rounding) problems.push(part.outerHTML);
           left = box.right;
         }
       }
