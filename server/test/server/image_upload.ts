@@ -36,7 +36,10 @@ type Progress = { offset: number; width: number; height: number; frameCount: num
 
 export type UploadBucket = {
   put(key: string, value: ReadableStream, options: PutOptions): Promise<Uploaded>;
-  get: Bucket["get"];
+  get(
+    key: string,
+    options: { onlyIf: { etagMatches: string }; range?: { offset: number; length: number } },
+  ): ReturnType<Bucket["get"]>;
   delete: Bucket["delete"];
 };
 export type PublicBucket = {
@@ -64,7 +67,7 @@ const toUploads = (bucket: Partial<UploadBucket>): Bucket => ({
 const withVersion = (stored: Stored | null) => stored && { etag: stored.etag, size: stored.size, version: "" };
 const toImages = (bucket: Partial<PublicBucket>): Bucket => ({
   async put(key, value, { httpMetadata, onlyIf }) {
-    if (!bucket.put || !onlyIf) return unused();
+    if (!bucket.put || !onlyIf || typeof value === "string") return unused();
     return withVersion(await bucket.put(key, value, { httpMetadata, onlyIf }));
   },
   head: async (key) => (bucket.head ? withVersion(await bucket.head(key)) : unused()),

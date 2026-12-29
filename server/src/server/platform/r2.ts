@@ -10,6 +10,9 @@ import {
   type Stored$,
   Stored$Stored$etag,
   Stored$Stored$version,
+  type Text$,
+  Text$NotWritten,
+  Text$Written,
 } from "./r2.mjs";
 
 type StoredObject = { etag: string; version: string; size: number };
@@ -24,9 +27,9 @@ export type Body = ReadableStream;
 // R2Bucket のうち、使うものだけ
 export type Bucket = {
   // onlyIf に合わないときは、置かずに null を返す
-  put(key: string, value: ReadableStream, options: PutOptions): Promise<StoredObject | null>;
+  put(key: string, value: ReadableStream | string, options: PutOptions): Promise<StoredObject | null>;
   // onlyIf に合わないときは、body のないものを返す
-  get(key: string, options: GetOptions): Promise<{ version: string; body?: ReadableStream } | null>;
+  get(key: string, options?: GetOptions): Promise<{ version: string; body?: ReadableStream } | null>;
   head(key: string): Promise<StoredObject | null>;
   delete(key: string): Promise<void>;
 };
@@ -98,6 +101,18 @@ export const head = (bucket: Bucket, key: string): Promise<Outcome$<Found$>> =>
   attempt(async () => {
     const stored = await bucket.head(key);
     return stored ? Found$Found(toStored(stored)) : Found$Missing();
+  });
+
+export const readText = (bucket: Bucket, key: string): Promise<Outcome$<Text$>> =>
+  attempt(async () => {
+    const object = await bucket.get(key);
+    return object ? Text$Written(await new Response(object.body ?? null).text()) : Text$NotWritten();
+  });
+
+export const writeText = (bucket: Bucket, key: string, text: string): Promise<Outcome$<undefined>> =>
+  attempt(async () => {
+    await bucket.put(key, text, { httpMetadata: { contentType: "text/plain; charset=utf-8" } });
+    return undefined;
   });
 
 export const remove = (bucket: Bucket, key: string): Promise<Outcome$<undefined>> =>

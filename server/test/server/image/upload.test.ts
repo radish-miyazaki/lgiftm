@@ -64,7 +64,9 @@ function createBucket(name: string, calls: string[]) {
       objects.set(key, stored);
       return describe(stored);
     },
-    async get(key, { onlyIf, range = { offset: 0, length: Infinity } }) {
+    async get(key, options) {
+      assert.ok(options);
+      const { onlyIf, range = { offset: 0, length: Infinity } } = options;
       calls.push(`${name}.get`);
       const stored = objects.get(key);
       if (!stored) return null;

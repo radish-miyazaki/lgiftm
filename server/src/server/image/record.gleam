@@ -331,21 +331,23 @@ pub fn start_deleting(
 
 /// 準備中のまま時間のたった画像を、古い順に limit 枚まで削除する状態にし、その ID を返す。
 /// 形の違う ID は、Error に入れて返す。
+/// D1 が過去に戻され、片付けの日時が last_run より古くなっていれば、何も変えない。
 /// 準備中になった日時は送り直しても変わらないので、最後の実行を始めた日時も見る
 pub fn abandon(
   database: Database,
   limit limit: Int,
+  last_run last_run: Int,
   now now: Int,
 ) -> Promise(Result(List(Result(ImageId, String)), BatchError)) {
   let abandoned_before = "?1 - " <> int.to_string(abandon_seconds)
   let statement =
     Statement("UPDATE images SET state = 'deleting', state_changed_at = ?1
-       WHERE id IN (
+       WHERE EXISTS (SELECT 1 FROM health WHERE health.last_run_at >= ?3) AND id IN (
          SELECT id FROM images
          WHERE state = 'preparing' AND state_changed_at <= " <> abandoned_before <> "
            AND (run_started_at IS NULL OR run_started_at <= " <> abandoned_before <> ")
          ORDER BY state_changed_at LIMIT ?2
-       ) RETURNING id", [Integer(now), Integer(limit)])
+       ) RETURNING id", [Integer(now), Integer(limit), Integer(last_run)])
   read_ids(database, statement)
 }
 
