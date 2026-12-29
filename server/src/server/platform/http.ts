@@ -1,0 +1,49 @@
+import type { List } from "../../gleam.mjs";
+import {
+  type Exchange$,
+  Exchange$Failed,
+  Exchange$Received,
+  type Reply$,
+  Reply$Reply$body,
+  Reply$Reply$headers,
+  Reply$Reply$status,
+} from "./http.mjs";
+
+export type Request = globalThis.Request;
+export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+
+const TIMEOUT_MS = 10_000;
+
+export const header = (request: Request, name: string): string => request.headers.get(name) ?? "";
+
+export const query = (request: Request, name: string): string => new URL(request.url).searchParams.get(name) ?? "";
+
+export const toForm = (fields: List<[string, string]>): string => new URLSearchParams([...fields]).toString();
+
+export async function exchange(
+  fetch: Fetch,
+  method: string,
+  url: string,
+  headers: List<[string, string]>,
+  body: string,
+): Promise<Exchange$> {
+  try {
+    const response = await fetch(url, {
+      method,
+      headers: [...headers],
+      ...(body !== "" && { body }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    return Exchange$Received(response.status, await response.text());
+  } catch (error) {
+    // stack には内部のパスが入るので、渡さない
+    return Exchange$Failed(String(error));
+  }
+}
+
+export const toResponse = (reply: Reply$): Response =>
+  new Response(Reply$Reply$body(reply) || null, {
+    status: Reply$Reply$status(reply),
+    headers: [...Reply$Reply$headers(reply)],
+  });

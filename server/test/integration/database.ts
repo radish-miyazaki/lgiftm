@@ -26,4 +26,5 @@ backend.connect = async () => {
 };
 
 await import("../server/image_records.test.ts");
+await import("../server/platform/d1.test.ts");
 await import("../server/session.test.ts");
