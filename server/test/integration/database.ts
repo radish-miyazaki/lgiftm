@@ -3,7 +3,7 @@ import { after } from "node:test";
 import { Miniflare } from "miniflare";
 import { backend } from "../server/backend.ts";
 
-const names = Array.from({ length: 170 }, (_, index) => `DB${index}`);
+const names = Array.from({ length: 300 }, (_, index) => `DB${index}`);
 const miniflare = new Miniflare({
   workers: [
     {

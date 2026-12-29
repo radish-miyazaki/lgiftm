@@ -34,6 +34,8 @@ const API_BINDINGS = new Map<unknown, string | undefined>([
   // secret の値は Cloudflare だけに置くので、ビルドの結果には名前だけがある
   ["secret", undefined],
   ["text", "value"],
+  // 中身は checkRateLimit で確かめる
+  ["rate-limit", undefined],
 ]);
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -42,6 +44,15 @@ async function readObject(path: string): Promise<Record<string, unknown>> {
   const value = parse(await readFile(path, "utf8").catch(() => ""));
   if (!isObject(value)) throw new Error("ビルドの結果を読み取れない");
   return value;
+}
+
+// cf build はどちらも通すので、ここで断る
+function checkRateLimit(name: string, { namespace, scope }: Record<string, unknown>): void {
+  // 数えるのは Cloudflare の場所ごとと決めたので、scope は使わない
+  if (scope !== undefined) throw new Error(`回数の制限に scope は使わない: ${name}`);
+  if (typeof namespace !== "string" || !/^[1-9]\d*$/.test(namespace)) {
+    throw new Error(`回数の制限の namespace が、1 以上の整数ではない: ${name}`);
+  }
 }
 
 function readBindings(env: unknown, kind: Worker["kind"]): Pick<Worker, "database" | "images"> {
@@ -54,6 +65,7 @@ function readBindings(env: unknown, kind: Worker["kind"]): Pick<Worker, "databas
     if (!isObject(binding) || !allowed.has(type)) throw new Error(`使ってよい種類の binding ではない: ${name}`);
     const required = allowed.get(type);
     if (required && !binding[required]) throw new Error(`binding に ${required} がない: ${name}`);
+    if (type === "rate-limit") checkRateLimit(name, binding);
     types.push(type);
     if (type === "d1") databases.push(String(binding["id"]));
   }
