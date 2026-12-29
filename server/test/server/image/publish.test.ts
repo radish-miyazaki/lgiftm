@@ -52,6 +52,11 @@ const checkAndSucceed: Store = async (id, request, checkRun) => {
     ? succeed(id, request, checkRun)
     : Result$Error(StoreError$Interrupted(Result$Error$0(result)!));
 };
+// 画像を置く間に続けられなくなったときの、結果の名前。1 つ目は、置いた後に気づく
+const LATE_STORES = [
+  [succeed, "NotCompleted"],
+  [checkAndSucceed, "NotStored Interrupted"],
+] as const;
 const unused: Store = async () => assert.fail("画像を置いた");
 
 // 型の名前と中身を、内側まで並べる
@@ -182,7 +187,7 @@ test("画像を置いている間に削除が始まったら、公開にしな�
     "UPDATE images SET state = 'deleting' WHERE account_id = 7",
     "DELETE FROM images WHERE account_id = 7",
   ]) {
-    for (const store of [succeed, checkAndSucceed]) {
+    for (const [store, name] of LATE_STORES) {
       const { send, exec, image } = await create(t);
       const result = await send(async (id, request, checkRun) => {
         await exec(change);
@@ -190,14 +195,14 @@ test("画像を置いている間に削除が始まったら、公開にしな�
         assert.equal(show(Result$isOk(check) || Result$Error$0(check)), "Deleted", change);
         return store(id, request, checkRun);
       });
-      assert.equal(result, "NotCompleted Deleted", change);
+      assert.equal(result, `${name} Deleted`, change);
       assert.notEqual((await image())["state"], "published", change);
     }
   }
 });
 
 test("別の実行に引き継がれたら、公開にせず、引き継いだ実行も終えない", async (t) => {
-  for (const store of [succeed, checkAndSucceed]) {
+  for (const [store, name] of LATE_STORES) {
     const { send, image } = await create(t);
     const finished = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
@@ -214,7 +219,7 @@ test("別の実行に引き継がれたら、公開にせず、引き継いだ�
       await started.promise;
       return store(...values);
     });
-    assert.equal(result, "NotCompleted TakenOver");
+    assert.equal(result, `${name} TakenOver`);
     finished.resolve();
     assert.equal(await late, (await image())["id"]);
   }
@@ -230,7 +235,7 @@ test("引き継いだ実行が先に終わったら、同じ ID を返す。確�
     });
     assert.equal(first, (await image())["id"]);
     assert.equal((await image())["state"], "published");
-    assert.equal(result, store === succeed ? first : "NotCompleted TakenOver");
+    assert.equal(result, store === succeed ? first : "NotStored Interrupted TakenOver");
   }
 });
 
@@ -242,7 +247,7 @@ test("D1 が失敗したら、どこで失敗したかを返す", async (t) => {
     [[2, 3], unused, "NotStarted RunFailed BatchFailed Error: 失敗", 1],
     [[3], succeed, "NotCompleted CompletionFailed BatchFailed Error: 失敗", 0],
     [[3, 4], succeed, "NotCompleted CompletionFailed BatchFailed Error: 失敗", 1],
-    [[3], checkAndSucceed, "NotCompleted CompletionFailed BatchFailed Error: 失敗", 0],
+    [[3], checkAndSucceed, "NotStored Interrupted CompletionFailed BatchFailed Error: 失敗", 0],
     [[3], failWith(StoreError$InvalidGif()), "NotStored InvalidGif", 1],
     [[3], failWith(StoreError$SizeMismatch()), "NotStored SizeMismatch", 1],
   ];

@@ -178,11 +178,10 @@ fn finish(
     Error(InvalidGif) ->
       record.reject(database, id, run_id:, now: now())
       |> fail(NotStored(InvalidGif))
-    Error(Interrupted(error:)) ->
-      record.end_run(database, id, run_id:) |> fail(NotCompleted(error))
     // 同じ番号ですぐに送り直せるように、実行だけを終える
     Error(SizeMismatch as error)
     | Error(ImageExists as error)
+    | Error(Interrupted(error: _) as error)
     | Error(StoreFailed(reason: _) as error) ->
       record.end_run(database, id, run_id:) |> fail(NotStored(error))
   }
