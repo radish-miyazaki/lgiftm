@@ -1,5 +1,6 @@
 //// GitHub でのログインとログアウト
 
+import core/login_failure.{type LoginFailure}
 import gleam/int
 import gleam/json
 import gleam/option.{None, Some}
@@ -189,11 +190,17 @@ pub fn check_callback(
 pub fn destination(result: Result(a, LoginError)) -> String {
   case result {
     Ok(_) -> "/"
-    Error(Cancelled) -> "/?login=cancelled"
-    Error(NotStarted) -> "/?login=not-started"
-    Error(Refused(reason: _)) | Error(Failed) -> "/?login=failed"
-    Error(TooManyTries) -> "/?login=too-many-tries"
-    Error(NotInvited) -> "/?login=not-invited"
+    Error(error) -> "/?login=" <> login_failure.to_name(error_to_failure(error))
+  }
+}
+
+fn error_to_failure(error: LoginError) -> LoginFailure {
+  case error {
+    Cancelled -> login_failure.Cancelled
+    NotStarted -> login_failure.NotStarted
+    Refused(reason: _) | Failed -> login_failure.Failed
+    TooManyTries -> login_failure.TooManyTries
+    NotInvited -> login_failure.NotInvited
   }
 }
 
