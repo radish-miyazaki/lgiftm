@@ -2,12 +2,14 @@
 
 import client/platform/api.{type Answer, Answered, Unreachable}
 import client/platform/storage.{Marked, NotMarked, Unavailable}
+import client/text.{type Description, Description}
 import core/login_failure.{
   type LoginFailure, Cancelled, Failed, NotInvited, NotStarted, TooManyTries,
 }
 import gleam/bool
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json
+import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import lustre/effect.{type Effect}
@@ -92,12 +94,13 @@ fn read(answer: Answer, decoder: Decoder(a)) -> Result(a, AccountError) {
   }
 }
 
-pub fn describe_failure(failure: LoginFailure) -> String {
+pub fn describe_failure(failure: LoginFailure) -> Description {
   case failure {
-    Cancelled -> "ログインを取り消しました。"
-    NotStarted -> "ログインを確かめられませんでした。もう一度ログインしてください。"
-    Failed -> "ログインできませんでした。もう一度試してください。"
-    TooManyTries -> "ログインの回数が多すぎます。しばらく待ってから、もう一度試してください。"
-    NotInvited -> "招待された人だけが発行できます。"
+    Cancelled -> Description("ログインをキャンセルしました", None)
+    NotStarted -> Description("ログインを確認できませんでした", Some("もう一度ログインしてください。"))
+    Failed -> Description("ログインできませんでした", Some("もう一度お試しください。"))
+    TooManyTries ->
+      Description("ログインの試行回数が多すぎます", Some("しばらくしてから、もう一度お試しください。"))
+    NotInvited -> Description("画像を公開できるのは、招待された人だけです", None)
   }
 }

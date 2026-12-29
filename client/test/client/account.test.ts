@@ -153,7 +153,7 @@ test("ログインを始められないか、GitHub ではない URL が返れ�
     const page = await start(t, { [CHECK]: session(false), [LOGIN]: answer });
     await page.act(Message$UserClickedLogin());
     assert.deepEqual(page.opened, []);
-    assert.ok(page.shows("ログインを始められませんでした"));
+    assert.ok(page.shows("開始できませんでした"));
   }
 });
 
@@ -214,6 +214,6 @@ test("localStorage を使えなくても、ログインとログアウトがで�
 test("確かめた応答の形が違えば、確かめられなかったと知らせる", async (t) => {
   for (const answer of [session("true"), session(1), () => new Response(null, { status: 500 })]) {
     const page = await start(t, { [CHECK]: answer });
-    assert.ok(page.shows("ログインしているかを確かめられませんでした") && !page.shows("ログアウト"));
+    assert.ok(page.shows("確認できませんでした") && !page.shows("ログアウト"));
   }
 });

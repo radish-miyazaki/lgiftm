@@ -126,7 +126,7 @@ test("答えが来るまでは、続けて押しても 1 回だけ送り、ド�
   await page.act(Message$UserClickedExport());
   assert.equal(page.sent.length, 1);
   await page.drop();
-  assert.ok(!page.shows("開いています"));
+  assert.ok(!page.shows("読み込んでいます"));
   answer.resolve(succeed());
   await page.settle();
   assert.ok(page.shows(IMAGE));
@@ -160,7 +160,7 @@ test("300 コマを超えた GIF は、発行できないと知らせる", async
   for (const count of [300, 301]) {
     delays = Array(count).fill(10);
     const page = await start(t, []);
-    assert.equal(page.shows("300 コマを超えたので、発行できません"), count > 300);
+    assert.equal(page.shows("フレーム数が 300\u00a0を"), count > 300);
   }
 });
 
@@ -169,7 +169,7 @@ test("書き出した GIF の容量を出す", async (t) => {
   t.after(() => (parts = before));
   parts = [new Uint8Array(1_000_000), new Uint8Array(230_000)];
   const page = await start(t, []);
-  assert.ok(page.shows("書き出しました（1.23 MB）。"));
+  assert.ok(page.shows("作成しました（1.23\u00a0MB）"));
 });
 
 test("書き出すたびに、新しい番号にする", async (t) => {
@@ -182,10 +182,10 @@ test("書き出すたびに、新しい番号にする", async (t) => {
 });
 
 test("断られた理由の名前を読み、読めない応答は、確かめられなかったとする", async (t) => {
-  const unknown = "発行できたかを確かめられませんでした";
+  const unknown = "公開できたか確認できませんでした";
   for (const [answer, text] of [
-    [refuse("not-allowed", 403), "招待された人だけが発行できます"],
-    [refuse("stopped", 503), "いまは、だれも発行できません"],
+    [refuse("not-allowed", 403), "招待された人だけです"],
+    [refuse("stopped", 503), "新しい画像は公開できません"],
     [refuse("unknown-name", 500), unknown],
     [() => new Response(null, { status: 403 }), unknown],
     [() => new Response("<html>", { status: 429 }), unknown],

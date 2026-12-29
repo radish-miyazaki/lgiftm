@@ -216,10 +216,10 @@ test("中止するか、別の画像を選ぶと、書き出しをやめる", as
   (await drop()).open([]);
   await advance(0);
   await act(Message$UserClickedExport());
-  assert.match(lastUpdate(), /書き出しています/);
+  assert.match(lastUpdate(), /作成しています/);
   workers.at(-1)!.onmessage!({ data: { kind: "export-failed" } });
   await advance(0);
-  assert.match(lastUpdate(), /書き出せませんでした/);
+  assert.match(lastUpdate(), /作成できませんでした/);
 
   await act(Message$UserClickedExport());
   const first = workers.at(-1)!;
