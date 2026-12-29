@@ -89,7 +89,7 @@ Object.assign(globalThis, {
   },
   // 「戻る」で戻ったときの動きは、account.test.ts で確かめる
   addEventListener() {},
-  // API の応答は、account.test.ts で確かめる
+  // API の応答は、account.test.ts と publish.test.ts で確かめる
   fetch: () => new Promise(() => {}),
   matchMedia: () => ({ matches: false }),
   setTimeout(callback: () => void, milliseconds: number) {

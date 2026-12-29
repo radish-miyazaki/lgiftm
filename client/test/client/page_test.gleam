@@ -3,15 +3,21 @@ import client/account.{
   RequestFailed, Unchecked,
 }
 import client/page
+import client/platform/gif_file
 import client/platform/open_error
+import client/publish.{ExportedGif, Refused}
 import client/source
+import core/limit
 import core/login_failure
+import core/publish_failure
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import lustre
 import lustre/dev/query
 import lustre/dev/simulate.{type Simulation}
 import lustre/effect
+import lustre/element
 
 type Page =
   Simulation(page.Model, page.Message)
@@ -21,6 +27,19 @@ const play = "再生"
 const stop = "停止"
 
 const export = "書き出す"
+
+fn exported_gif(
+  bytes bytes: Int,
+  frame_count frame_count: Int,
+) -> publish.ExportedGif {
+  ExportedGif(
+    file: gif_file.create([<<"GIF":utf8>>]),
+    url: "blob:a",
+    bytes:,
+    frame_count:,
+    request_key: "a",
+  )
+}
 
 fn start() -> Page {
   simulate.start(page.app(), Nil)
@@ -49,9 +68,13 @@ fn has_button(page: Page, label: String) -> Bool {
 }
 
 fn is_disabled(page: Page) -> Bool {
+  has_disabled(page, query.class("export"))
+}
+
+fn has_disabled(page: Page, selector: query.Selector) -> Bool {
   query.has(
     simulate.view(page),
-    query.and(query.class("export"), query.attribute("disabled", "")),
+    query.and(selector, query.attribute("disabled", "")),
   )
 }
 
@@ -176,7 +199,7 @@ pub fn image_is_exported_test() {
   let exported =
     simulate.message(
       page,
-      page.PlayerExportedGif(url: "blob:a", bytes: 4_990_001),
+      page.PlayerExportedGif(exported_gif(bytes: 4_990_001, frame_count: 1)),
     )
   assert shows(exported, "書き出しました（5.00 MB）。")
   assert query.has(
@@ -210,7 +233,147 @@ pub fn export_notice_remains_when_frame_is_not_shown_test() {
       )
   }
   check(page.Exporting)
-  check(page.Exported(url: "blob:a", bytes: 1))
+  check(page.Exported(gif: exported_gif(bytes: 1, frame_count: 1)))
+}
+
+fn publish_button(page: Page) -> Result(Bool, Nil) {
+  let selector = query.class("publish")
+  case query.has(simulate.view(page), selector) {
+    True -> Ok(!has_disabled(page, selector))
+    False -> Error(Nil)
+  }
+}
+
+fn click_publish(page: Page) -> Page {
+  simulate.click(page, on: query.element(query.class("publish")))
+}
+
+fn start_with_exported_gif(gif: publish.ExportedGif) -> Page {
+  start()
+  |> simulate.message(page.ApiCheckedAccount(Ok(True)))
+  |> open([50, 100], True)
+  |> simulate.message(page.PlayerExportedGif(gif))
+}
+
+pub fn publish_button_is_shown_only_when_logged_in_test() {
+  let gif = exported_gif(bytes: 1, frame_count: 1)
+  let page = start_with_exported_gif(gif)
+  assert publish_button(page) == Ok(True)
+  assert shows(page, "ダウンロード")
+  use result <- list.each([Ok(False), Error(RequestFailed)])
+  let page = simulate.message(page, page.ApiCheckedAccount(result))
+  assert publish_button(page) == Error(Nil)
+  assert shows(page, "ダウンロード")
+}
+
+pub fn publish_button_is_disabled_when_gif_exceeds_limit_test() {
+  use #(bytes, frame_count, text) <- list.each([
+    #(limit.max_gif_bytes, limit.max_gif_frames, "書き出しました（5.00 MB）。"),
+    #(limit.max_gif_bytes + 1, 1, "書き出しました（5.01 MB）。5 MB を超えたので、発行できません。"),
+    #(1, limit.max_gif_frames + 1, "書き出しました（0.01 MB）。300 コマを超えたので、発行できません。"),
+  ])
+  let page = start_with_exported_gif(exported_gif(bytes:, frame_count:))
+  assert shows(page, text)
+  assert publish_button(page)
+    == Ok(bytes <= limit.max_gif_bytes && frame_count <= limit.max_gif_frames)
+  assert shows(page, "ダウンロード")
+}
+
+pub fn other_operations_wait_for_publishing_test() {
+  let gif = exported_gif(bytes: 1, frame_count: 1)
+  let page = start_with_exported_gif(gif) |> click_publish
+  let model = simulate.model(page)
+  assert model.notice == Some(page.Publishing)
+  assert publish_button(page) == Error(Nil)
+  assert is_disabled(page)
+  assert has_disabled(page, query.tag("input"))
+  // 画面が替わる前に、続けて押したとき
+  assert page.update(model, page.UserClickedPublish) == #(model, effect.none())
+  assert page.update(model, page.UserClickedExport) == #(model, effect.none())
+  // 再生は、待つ間もできる
+  let page = simulate.click(page, on: button(play))
+  assert has_button(page, stop)
+  let page = simulate.message(page, page.PlayerFailedToShowFrame)
+  assert { simulate.model(page) }.notice == Some(page.Publishing)
+}
+
+pub fn published_url_is_shown_test() {
+  let url = "https://img.example/i/a.gif"
+  let gif = exported_gif(bytes: 1, frame_count: 1)
+  let page =
+    start_with_exported_gif(gif)
+    |> click_publish
+    |> simulate.message(page.ApiPublishedGif(gif:, url:))
+  assert shows(page, "発行しました。" <> url)
+  assert shows(page, url)
+  assert shows(page, "ダウンロード")
+  assert publish_button(page) == Error(Nil)
+  // 画面が替わる前に、続けて押したとき
+  let model = simulate.model(page)
+  assert page.update(model, page.UserClickedPublish) == #(model, effect.none())
+  assert !is_disabled(page)
+  assert !has_disabled(page, query.tag("input"))
+  let page = simulate.message(page, page.PlayerFailedToShowFrame)
+  assert shows(page, url)
+}
+
+pub fn publish_failure_is_shown_test() {
+  let again = "もう一度「発行する」を押してください。"
+  use #(error, text, can_retry) <- list.each([
+    #(
+      publish.RequestFailed,
+      "発行できたかを確かめられませんでした。" <> again <> "もう発行できていれば、その URL を表示します。",
+      True,
+    ),
+    #(Refused(publish_failure.InvalidRequest), "この GIF は発行できません。", False),
+    #(Refused(publish_failure.InvalidGif), "この GIF は発行できません。", False),
+    #(Refused(publish_failure.TooLarge), "5 MB を超えたので、発行できません。", False),
+    #(
+      Refused(publish_failure.NotLoggedIn),
+      "ログインの期限が切れています。別のタブでこのページを開き、ログインしてから、" <> again,
+      True,
+    ),
+    #(Refused(publish_failure.NotAllowed), "招待された人だけが発行できます。", True),
+    #(
+      Refused(publish_failure.DailyLimitReached),
+      "今日の分は、もう発行できません。次に発行できるのは、日本時間の 0 時からです。",
+      True,
+    ),
+    #(Refused(publish_failure.TotalLimitReached), "いまは、だれも発行できません。", True),
+    #(Refused(publish_failure.Stopped), "いまは、だれも発行できません。", True),
+    #(
+      Refused(publish_failure.Running),
+      "前に送った発行が続いています。しばらく待ってから、" <> again,
+      True,
+    ),
+    #(Refused(publish_failure.KeyUsed), "発行できませんでした。" <> again, True),
+    #(Refused(publish_failure.Failed), "発行できませんでした。" <> again, True),
+  ])
+  let gif = exported_gif(bytes: 1, frame_count: 1)
+  let next = ExportedGif(..gif, request_key: "b")
+  let page =
+    start_with_exported_gif(gif)
+    |> click_publish
+    |> simulate.message(page.ApiFailedToPublish(gif: next, error:))
+  assert shows(page, text)
+  assert has_error(page)
+  assert shows(page, "ダウンロード")
+  assert publish_button(page) == Ok(can_retry)
+  assert !is_disabled(page)
+  // 次に送る GIF に替わっている
+  assert { simulate.model(page) }.notice
+    == Some(page.FailedToPublish(gif: next, error:))
+  let #(model, _) = page.update(simulate.model(page), page.UserClickedPublish)
+  assert model.notice == Some(page.Publishing)
+}
+
+// 「ダウンロード」の場所が変わらないように、左に足す
+pub fn publish_button_is_left_of_download_test() {
+  let page = start_with_exported_gif(exported_gif(bytes: 1, frame_count: 1))
+  let assert [before, after] =
+    simulate.view(page) |> element.to_string |> string.split("発行する")
+  assert !string.contains(before, "ダウンロード")
+  assert string.contains(after, "ダウンロード")
 }
 
 fn account_button(page: Page) -> Result(#(String, Bool), Nil) {
@@ -339,12 +502,7 @@ pub fn login_stops_when_image_is_opened_test() {
 }
 
 pub fn picker_is_disabled_while_logging_out_test() {
-  let is_picker_disabled = fn(page) {
-    query.has(
-      simulate.view(page),
-      query.and(query.tag("input"), query.attribute("disabled", "")),
-    )
-  }
+  let is_picker_disabled = has_disabled(_, query.tag("input"))
   let page = start() |> simulate.message(page.ApiCheckedAccount(Ok(True)))
   assert !is_picker_disabled(page)
   let ending = click_account(page)
@@ -385,7 +543,16 @@ pub fn account_failure_keeps_other_operation_test() {
   use notice <- list.each([
     page.Opening(name: "a.gif"),
     page.Exporting,
-    page.Exported(url: "blob:a", bytes: 1),
+    page.Exported(gif: exported_gif(bytes: 1, frame_count: 1)),
+    page.Publishing,
+    page.FailedToPublish(
+      gif: exported_gif(bytes: 1, frame_count: 1),
+      error: publish.RequestFailed,
+    ),
+    page.Published(
+      gif: exported_gif(bytes: 1, frame_count: 1),
+      url: "https://img.example/i/a.gif",
+    ),
   ])
   use message <- list.each([
     page.UserOpenedPage("failed"),

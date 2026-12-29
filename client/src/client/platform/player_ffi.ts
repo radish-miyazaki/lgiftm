@@ -1,4 +1,4 @@
-import { type List, List$Empty, List$NonEmpty } from "../../gleam.mjs";
+import { type BitArray, BitArray$BitArray, type List, List$Empty, List$NonEmpty } from "../../gleam.mjs";
 import { drawCaption } from "./caption.ts";
 import {
   type OpenError$,
@@ -60,20 +60,16 @@ export function listen(onPick: (file: PickedFile) => undefined): undefined {
   });
 }
 
-let exportedUrl = "";
+const toList = <T>(items: T[]) => items.reduceRight<List<T>>((rest, item) => List$NonEmpty(item, rest), List$Empty());
 
 export function exportGif(
   delays: List<number>,
-  onExported: (url: string, bytes: number) => undefined,
+  onExported: (parts: List<BitArray>) => undefined,
   onFailed: () => undefined,
 ): undefined {
   player.exportGif([...delays], (parts) => {
     if (!parts) return onFailed();
-    const gif = new Blob(parts, { type: "image/gif" });
-    // 前に作った GIF のメモリを空ける
-    URL.revokeObjectURL(exportedUrl);
-    exportedUrl = URL.createObjectURL(gif);
-    return onExported(exportedUrl, gif.size);
+    return onExported(toList(parts.map((part) => BitArray$BitArray(part))));
   });
 }
 
@@ -95,7 +91,7 @@ export function open(
     if (result.kind === "too-slow") return onFailed(OpenError$TooSlow());
     if (result.kind === "worker-failed") return onFailed(OpenError$WorkerFailed());
     if (result.kind === "failed") return onFailed(ERRORS[result.reason]());
-    return onOpened(result.delays.reduceRight<List<number>>((rest, delay) => List$NonEmpty(delay, rest), List$Empty()));
+    return onOpened(toList(result.delays));
   });
 }
 

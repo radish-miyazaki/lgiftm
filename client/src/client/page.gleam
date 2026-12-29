@@ -8,6 +8,7 @@ import client/platform/location
 import client/platform/open_error.{type OpenError}
 import client/platform/player.{type PickedFile}
 import client/platform/timer
+import client/publish.{type ExportedGif, type PublishError}
 import client/source.{type Animation}
 import core/login_failure.{
   type LoginFailure, Cancelled, Failed, NotInvited, NotStarted, TooManyTries,
@@ -41,14 +42,18 @@ pub type Image {
   Moving(name: String, animation: Animation, index: Int, is_playing: Bool)
 }
 
-/// 画像を開くか書き出す操作の途中と結果か、ログインとログアウトの失敗。前に開いた画像は、そのまま残る
+/// 画像を開く、書き出す、発行する操作の途中と結果か、ログインとログアウトの失敗。前に開いた画像は、そのまま残る
 pub type Notice {
   Opening(name: String)
   FailedToOpen(name: String, error: OpenError)
   FailedToPlay
   Exporting
-  Exported(url: String, bytes: Int)
+  Exported(gif: ExportedGif)
   FailedToExport
+  Publishing
+  FailedToPublish(gif: ExportedGif, error: PublishError)
+  /// url は、発行した画像の URL
+  Published(gif: ExportedGif, url: String)
   /// GitHub から、ログインできずに戻った
   ReturnedWithoutLogin(failure: LoginFailure)
   FailedToCheckLogin
@@ -78,8 +83,12 @@ pub type Message {
   PlayerFailedToShowFrame
   UserClickedExport
   UserCancelledExporting
-  PlayerExportedGif(url: String, bytes: Int)
+  PlayerExportedGif(ExportedGif)
   PlayerFailedToExport
+  UserClickedPublish
+  ApiPublishedGif(gif: ExportedGif, url: String)
+  /// gif は、もう一度押したときに送るもの
+  ApiFailedToPublish(gif: ExportedGif, error: PublishError)
 }
 
 // ログアウトの後に、ログインのボタンを押せるようにするまでのミリ秒。続けて押す間隔より長くする
@@ -174,20 +183,22 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
       replace_account(model, JustLoggedOut, with: LoggedOut),
       effect.none(),
     )
-    // ログアウトの失敗を知らせられるように、答えを待つ間は開かない
-    UserPickedFile(_) if model.account == LoggingOut -> #(model, effect.none())
-    UserPickedFile(file) -> {
-      let name = player.file_name(file)
-      let open =
-        player.open(
-          file,
-          on_opened: fn(delays, reduces_motion) {
-            PlayerOpenedImage(name:, delays:, reduces_motion:)
-          },
-          on_failed: PlayerFailedToOpen(name, _),
-        )
-      start_opening(model, name:, bytes: player.file_size(file), open:)
-    }
+    UserPickedFile(file) ->
+      case can_open(model) {
+        False -> #(model, effect.none())
+        True -> {
+          let name = player.file_name(file)
+          let open =
+            player.open(
+              file,
+              on_opened: fn(delays, reduces_motion) {
+                PlayerOpenedImage(name:, delays:, reduces_motion:)
+              },
+              on_failed: PlayerFailedToOpen(name, _),
+            )
+          start_opening(model, name:, bytes: player.file_size(file), open:)
+        }
+      }
     PlayerOpenedImage(name:, delays:, reduces_motion:) ->
       case source.new_animation(delays) {
         Error(Nil) -> #(
@@ -250,31 +261,52 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
       #(notify(Model(..model, image:), FailedToPlay), effect.none())
     }
     UserClickedExport ->
-      case model.image {
+      case model.image, is_publishing(model) {
         // 知らせは 1 つしか出せないので、開いている途中のほかの画像はやめる
-        Some(image) -> #(
+        Some(image), False -> #(
           Model(..model, notice: Some(Exporting)),
           effect.batch([
             player.cancel_opening(),
-            player.export_gif(
+            publish.export(
               delays(image),
               on_exported: PlayerExportedGif,
               on_failed: PlayerFailedToExport,
             ),
           ]),
         )
-        None -> #(model, effect.none())
+        Some(_), True | None, _ -> #(model, effect.none())
       }
     UserCancelledExporting -> #(
       Model(..model, notice: None),
       player.cancel_exporting(),
     )
-    PlayerExportedGif(url:, bytes:) -> #(
-      Model(..model, notice: Some(Exported(url:, bytes:))),
+    PlayerExportedGif(gif) -> #(
+      Model(..model, notice: Some(Exported(gif:))),
       effect.none(),
     )
     PlayerFailedToExport -> #(
       Model(..model, notice: Some(FailedToExport)),
+      effect.none(),
+    )
+    UserClickedPublish ->
+      case option.then(model.notice, unpublished_gif) {
+        Some(gif) -> #(
+          Model(..model, notice: Some(Publishing)),
+          publish.publish(
+            gif,
+            on_published: ApiPublishedGif(gif, _),
+            on_failed: fn(error, gif) { ApiFailedToPublish(gif:, error:) },
+          ),
+        )
+        // 続けて押した 2 回目
+        None -> #(model, effect.none())
+      }
+    ApiPublishedGif(gif:, url:) -> #(
+      Model(..model, notice: Some(Published(gif:, url:))),
+      effect.none(),
+    )
+    ApiFailedToPublish(gif:, error:) -> #(
+      Model(..model, notice: Some(FailedToPublish(gif:, error:))),
       effect.none(),
     )
   }
@@ -305,10 +337,57 @@ fn notify(model: Model, notice: Notice) -> Model {
   }
 }
 
-// 「中止」と「ダウンロード」のボタンがあるので、ほかの知らせに替えないもの
+// 答えを受け取る前に知らせが替わると、結果を知らせられないので、待つ間はほかの画像を開かない
+fn can_open(model: Model) -> Bool {
+  model.account != LoggingOut && !is_publishing(model)
+}
+
+fn is_publishing(model: Model) -> Bool {
+  case model.notice {
+    Some(Publishing) -> True
+    Some(Opening(..))
+    | Some(FailedToOpen(..))
+    | Some(FailedToPlay)
+    | Some(Exporting)
+    | Some(Exported(..))
+    | Some(FailedToExport)
+    | Some(FailedToPublish(..))
+    | Some(Published(..))
+    | Some(ReturnedWithoutLogin(..))
+    | Some(FailedToCheckLogin)
+    | Some(FailedToStartLogin)
+    | Some(FailedToLogOut)
+    | None -> False
+  }
+}
+
+// 発行のボタンを押すと送る GIF
+fn unpublished_gif(notice: Notice) -> Option(ExportedGif) {
+  case notice {
+    Exported(gif:) | FailedToPublish(gif:, error: _) -> Some(gif)
+    Opening(..)
+    | FailedToOpen(..)
+    | FailedToPlay
+    | Exporting
+    | FailedToExport
+    | Publishing
+    | Published(..)
+    | ReturnedWithoutLogin(..)
+    | FailedToCheckLogin
+    | FailedToStartLogin
+    | FailedToLogOut -> None
+  }
+}
+
+// ボタンか URL があるか、答えを待っているので、ほかの知らせに替えないもの
 fn is_kept(notice: Option(Notice)) -> Bool {
   case notice {
-    Some(Opening(..)) | Some(Exporting) | Some(Exported(..)) -> True
+    Some(Opening(..))
+    | Some(Exporting)
+    | Some(Exported(..))
+    | Some(Publishing)
+    | Some(FailedToPublish(..))
+    | Some(Published(..)) -> True
     Some(FailedToOpen(..))
     | Some(FailedToPlay)
     | Some(FailedToExport)
@@ -358,10 +437,13 @@ pub fn view(model: Model) -> Element(Message) {
   element.fragment([
     html.header([attribute.class("bar")], [
       html.h1([], [html.text("LGifTM")]),
-      view_picker(is_disabled: model.account == LoggingOut),
+      view_picker(is_disabled: !can_open(model)),
       html.p([attribute.class("name")], [html.text(shown_name(model.image))]),
       case model.image {
-        Some(_) -> view_export(model.notice == Some(Exporting))
+        Some(_) ->
+          view_export(
+            is_disabled: model.notice == Some(Exporting) || is_publishing(model),
+          )
         // ログインすると画面を離れ、開いている画像が消えるので、開く前だけに出す
         None -> view_account(model.account, keeps_notice: is_kept(model.notice))
       },
@@ -377,9 +459,16 @@ pub fn view(model: Model) -> Element(Message) {
         None ->
           html.div([attribute.class("hint")], [
             html.p([], [
-              html.text("GIF、PNG、JPEG、WebP を開くか、ここにドロップしてください。"),
+              html.text("GIF、PNG、JPEG、WebP を開くか、"),
+              html.wbr([]),
+              html.text("ここにドロップしてください。"),
             ]),
-            html.p([], [html.text("画像は、この端末の外に送りません。")]),
+            html.p([], [
+              html.text("開いた画像は、"),
+              html.wbr([]),
+              html.text("この端末の外に送りません。"),
+            ]),
+            html.p([], [html.text("発行するときは、書き出した GIF だけを送ります。")]),
           ])
         Some(_) -> element.none()
       },
@@ -389,7 +478,7 @@ pub fn view(model: Model) -> Element(Message) {
       [attribute.class("notice"), attribute.role("status")],
       case model.notice {
         None -> []
-        Some(notice) -> view_notice(notice)
+        Some(notice) -> view_notice(notice, model.account)
       },
     ),
     case model.image {
@@ -447,19 +536,19 @@ fn view_account(
   }
 }
 
-fn view_export(is_exporting: Bool) -> Element(Message) {
+fn view_export(is_disabled is_disabled: Bool) -> Element(Message) {
   html.button(
     [
       attribute.type_("button"),
       attribute.class("export"),
-      attribute.disabled(is_exporting),
+      attribute.disabled(is_disabled),
       event.on_click(UserClickedExport),
     ],
     [html.text("書き出す")],
   )
 }
 
-fn view_notice(notice: Notice) -> List(Element(Message)) {
+fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
   case notice {
     Opening(name:) -> [
       html.p([], [html.text("「" <> name <> "」を開いています。")]),
@@ -485,13 +574,46 @@ fn view_notice(notice: Notice) -> List(Element(Message)) {
         [html.text("中止")],
       ),
     ]
-    Exported(url:, bytes:) -> [
+    Exported(gif:) -> {
+      let text = "書き出しました（" <> format_size(gif.bytes) <> "）。"
+      case account {
+        LoggedIn -> {
+          let checked = publish.check(gif)
+          let reason = case checked {
+            Ok(Nil) -> ""
+            Error(error) -> publish.describe_gif_error(error)
+          }
+          [
+            html.p([], [html.text(text <> reason)]),
+            view_actions(gif, view_publish(is_disabled: checked != Ok(Nil))),
+          ]
+        }
+        Checking
+        | Unchecked
+        | LoggedOut
+        | LoggingIn
+        | LoggingOut
+        | JustLoggedOut -> [
+          html.p([], [html.text(text)]),
+          view_actions(gif, element.none()),
+        ]
+      }
+    }
+    Publishing -> [
+      html.p([], [html.text("発行しています。終わるまで、このページを閉じないでください。")]),
+    ]
+    FailedToPublish(gif:, error:) -> [
+      html.p([attribute.class("error")], [
+        html.text(publish.describe_error(error)),
+      ]),
+      view_actions(gif, view_publish(is_disabled: !publish.can_retry(error))),
+    ]
+    Published(gif:, url:) -> [
       html.p([], [
-        html.text("書き出しました（" <> format_size(bytes) <> "）。"),
+        html.text("発行しました。"),
+        html.span([attribute.class("url")], [html.text(url)]),
       ]),
-      html.a([attribute.href(url), attribute.download("lgtm.gif")], [
-        html.text("ダウンロード"),
-      ]),
+      view_actions(gif, element.none()),
     ]
     FailedToExport -> [
       html.p([attribute.class("error")], [
@@ -526,6 +648,32 @@ fn view_notice(notice: Notice) -> List(Element(Message)) {
       ]),
     ]
   }
+}
+
+// 発行は取り消せない。「中止」や「ダウンロード」を押すつもりの人が押さないように、
+// 「ダウンロード」の場所を変えず、その左に publish を出す
+fn view_actions(
+  gif: ExportedGif,
+  publish: Element(Message),
+) -> Element(Message) {
+  html.div([attribute.class("actions")], [
+    publish,
+    html.a([attribute.href(gif.url), attribute.download("lgtm.gif")], [
+      html.text("ダウンロード"),
+    ]),
+  ])
+}
+
+fn view_publish(is_disabled is_disabled: Bool) -> Element(Message) {
+  html.button(
+    [
+      attribute.type_("button"),
+      attribute.class("publish"),
+      attribute.disabled(is_disabled),
+      event.on_click(UserClickedPublish),
+    ],
+    [html.text("発行する")],
+  )
 }
 
 fn view_controls(
