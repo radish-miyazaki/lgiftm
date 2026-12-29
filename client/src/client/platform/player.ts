@@ -1,7 +1,5 @@
 // Web Worker とのやり取りと、コマを出す時刻の管理。
 
-// 開けない理由のうち、画像の中身で決まるもの
-export type Reason = "unsupported" | "broken" | "too-many-pixels" | "too-many-frames" | "too-narrow";
 export type Request =
   | { kind: "open"; file: Blob }
   | { kind: "frame"; id: number; index: number }
@@ -10,7 +8,8 @@ export type Request =
 export type Response =
   // delays は、ファイルに書かれたコマの時間（1/100 秒）。静止画では空
   | { kind: "opened"; delays: number[]; picture: ImageBitmap }
-  | { kind: "failed"; reason: Reason }
+  // reason は、open_error.gleam の名前
+  | { kind: "failed"; reason: string }
   | { kind: "frame"; id: number; picture: ImageBitmap }
   | { kind: "frame-failed"; id: number }
   // parts をつなげると、1 つの GIF になる

@@ -23,6 +23,7 @@ pub fn open(
   do_open(
     file,
     fn(delays) { dispatch(on_opened(delays, reduces_motion())) },
+    fn(name) { dispatch(on_failed(open_error.from_name(name))) },
     fn(error) { dispatch(on_failed(error)) },
   )
 }
@@ -87,6 +88,7 @@ pub fn do_listen(on_pick: fn(PickedFile) -> Nil) -> Nil
 pub fn do_open(
   file: PickedFile,
   on_opened: fn(List(Int)) -> Nil,
+  on_refused: fn(String) -> Nil,
   on_failed: fn(OpenError) -> Nil,
 ) -> Nil
 

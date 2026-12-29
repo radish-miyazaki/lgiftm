@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type ImageFileLimits, inspect } from "../../src/client/image_file.ts";
+import { type ImageFileLimits, inspect, open } from "./image_file.ts";
 
 const LIMITS: ImageFileLimits = { gif: { pixels: 100, frames: 2 }, stillPixels: 1_000_000, aspectRatio: 10 };
 
@@ -27,8 +27,12 @@ const gif = (width: number, height: number, frames = 1) => [
   0x3b,
 ];
 
-const show = (bytes: number[]) => {
-  const image = inspect(Uint8Array.from(bytes), LIMITS);
+// 大きさと同じ形の中身を持つブロック
+const block = (marker: number) => [0xff, marker, 0, 11, 8, ...u16(9), ...u16(9), 1, 1, 0x11, 0];
+const longBlock = (marker: number, length: number) => [0xff, marker, ...u16(length), ...Array(length - 2).fill(1)];
+
+const show = (bytes: number[], read = (file: Uint8Array) => inspect(file, LIMITS)) => {
+  const image = read(Uint8Array.from(bytes));
   if (image.kind === "failed") return image.reason;
   const { width, height } = image.kind === "gif" ? image.gif : image;
   return `${image.kind} ${width}x${height}`;
@@ -39,7 +43,11 @@ test("種類と大きさを、中身から読む", () => {
     ["GIF", gif(10, 8), "gif 10x8"],
     ["PNG", png(300, 200), "still 300x200"],
     ["JPEG", jpeg(300, 200), "still 300x200"],
-    ["プログレッシブの JPEG", jpeg(300, 200, 0xc2), "still 300x200"],
+    [
+      "撮影の情報や色の情報のような、256 バイト以上のブロックがある JPEG",
+      jpeg(300, 200, 0xc0, [...longBlock(0xe1, 0x1234), ...longBlock(0xe2, 0xffff), ...longBlock(0xe2, 0x100)]),
+      "still 300x200",
+    ],
     [
       "SOF と番号の近いブロックがある JPEG",
       jpeg(300, 200, 0xc0, [0xff, 0xc4, 0, 9, 0, 9, 9, 9, 9, 9, 9]),
@@ -52,8 +60,17 @@ test("種類と大きさを、中身から読む", () => {
     ["可逆の WebP", webp("VP8L", [0x2f, ...u32le(299 | (199 << 14) | (1 << 28))]), "still 300x200"],
     ["拡張の WebP", webp("VP8X", [0, 0, 0, 0, ...u16le(299), 0, ...u16le(199), 0]), "still 300x200"],
     ["幅が 16 ビットを超える WebP", webp("VP8X", [0, 0, 0, 0, 0, 0, 1, ...u16le(6999), 0]), "too-many-pixels"],
+    ["高さが 16 ビットを超える WebP", webp("VP8X", [0, 0, 0, 0, ...u16le(6999), 0, 0, 0, 1]), "too-many-pixels"],
   ];
   for (const [name, bytes, expected] of cases) assert.equal(show(bytes), expected, name);
+
+  // プログレッシブなど、JPEG の種類ごとに番号が違う
+  for (const marker of [0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]) {
+    assert.equal(show(jpeg(300, 200, marker)), "still 300x200", marker.toString(16));
+  }
+  for (const marker of [0xbf, 0xc4, 0xc8, 0xcc, 0xd0]) {
+    assert.equal(show(jpeg(300, 200, 0xc0, block(marker))), "still 300x200", marker.toString(16));
+  }
 
   // 大きな配列の途中にあるとき
   const part = Uint8Array.from([0, 0, ...png(300, 200)]).subarray(2);
@@ -73,10 +90,13 @@ test("対応していない種類を断る", () => {
   for (const text of cases) assert.equal(show(ascii(text)), "unsupported", text);
 });
 
-test("途中で切れているか、大きさのない画像を断る", () => {
+test("途中で切れているか、壊れているか、大きさのない画像を断る", () => {
   const cases: [string, number[]][] = [
     ["GIF", gif(10, 8).slice(0, 20)],
     ["コマのない GIF", gif(10, 8, 0)],
+    ["幅が 0 の GIF", gif(0, 8)],
+    ["知らないブロックの GIF", [...gif(10, 8, 0).slice(0, -1), 1]],
+    ["コマが画面からはみ出す GIF", gif(10, 8).with(-15, 10)],
     ["PNG", png(300, 200).slice(0, 22)],
     ["幅が 0 の PNG", png(0, 200)],
     ["高さが 0 の JPEG", jpeg(300, 0)],
@@ -104,4 +124,28 @@ test("上限ちょうどまで受け取る", () => {
     [png(1001, 100), "too-narrow"],
   ];
   for (const [bytes, expected] of cases) assert.equal(show(bytes), expected);
+});
+
+test("本番の上限ちょうどまで受け取る", () => {
+  const cases: [number[], string][] = [
+    [gif(2000, 2000), "gif 2000x2000"],
+    [gif(2000, 2001), "too-many-pixels"],
+    [gif(10, 8, 1000), "gif 10x8"],
+    [gif(10, 8, 1001), "too-many-frames"],
+    [gif(10, 100), "gif 10x100"],
+    [gif(10, 101), "too-narrow"],
+    [png(10_000, 5000), "still 10000x5000"],
+    [png(10_000, 5001), "too-many-pixels"],
+    [png(1000, 100), "still 1000x100"],
+    [png(1001, 100), "too-narrow"],
+  ];
+  for (const [bytes, expected] of cases) assert.equal(show(bytes, open), expected);
+});
+
+test("大きさの前に長い並びがある JPEG も、最後まで読む", () => {
+  const cases: [string, number[]][] = [
+    ["0xff", Array(1_000_000).fill(0xff)],
+    ["短いブロック", Array.from({ length: 250_000 }, () => [0xff, 0xe0, 0, 2]).flat()],
+  ];
+  for (const [name, before] of cases) assert.equal(show(jpeg(300, 200, 0xc0, before)), "still 300x200", name);
 });
