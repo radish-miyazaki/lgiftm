@@ -81,6 +81,23 @@ function readBindings(env: unknown, kind: Worker["kind"]): Pick<Worker, "databas
   return { database: databases[0], images: String(images["name"]) };
 }
 
+// CSP と、一覧が画像の URL を確かめる値の、どちらかのホスト名を間違えると、一覧の画像が 1 枚も出なくなる
+async function checkImageHost(assets: string, host: string): Promise<void> {
+  const headers = await readFile(join(assets, "_headers"), "utf8");
+  const sources = [...headers.matchAll(/\bimg-src ([^;\n]*)/g)].map(([, source]) => source);
+  if (sources.length !== 1 || sources[0] !== `https://${host}`) {
+    throw new Error(`_headers の img-src が、https://${host} だけではない`);
+  }
+
+  const files = (await readdir(assets, { recursive: true })).filter((file) => file.endsWith(".js"));
+  const scripts = await Promise.all(files.map((file) => readFile(join(assets, file), "utf8")));
+  // 画像のホスト名は、どの環境でも img で始まる。ID の前までを比べるので、余分な「/」も見つけられる
+  const urls = scripts.flatMap((script) => script.match(/https:\/\/img[^\s"'`$]*/g) ?? []);
+  if (urls.length === 0 || urls.some((url) => url !== `https://${host}/i/`)) {
+    throw new Error(`画面の JavaScript に入った画像の URL が、https://${host}/i/ だけではない`);
+  }
+}
+
 async function readWorker(directory: string, { image, mode, hosts }: Environment): Promise<Worker> {
   const { name, env, assets } = await readObject(join(directory, "worker.config.json"));
   const kind = name === image ? "image" : "api";
@@ -90,6 +107,9 @@ async function readWorker(directory: string, { image, mode, hosts }: Environment
     await access(join(directory, "assets", file)).catch(() => {
       throw new Error(`静的アセットに ${file} がない`);
     });
+  }
+  if (assets !== undefined) {
+    await checkImageHost(join(directory, "assets"), hosts.image);
   }
   return { name: String(name), kind, mode, host: kind === "image" ? hosts.image : hosts.screen, ...bindings };
 }
