@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Result$Error$0, Result$isOk, Result$Ok$0 } from "../../../build/dev/javascript/server/gleam.mjs";
+import { Option$None, Option$Some } from "../../../build/dev/javascript/gleam_stdlib/gleam/option.mjs";
 import {
   Answer$Answer$body,
   Answer$Answer$status,
@@ -19,14 +20,17 @@ import { listOf } from "./list.ts";
 const URL = "https://service.example/path";
 const readCookie = (text: string) => cookie(new Request(URL, { headers: { cookie: text } }), "a");
 
-test("引数とヘッダーを読み、なければ空の文字列にする", () => {
-  const request = new Request(`${URL}?a=1%202&a=3&b=`, { headers: { origin: "https://screen.example" } });
+test("ない引数は空の文字列に、ないか空のヘッダーは None にする", () => {
+  const request = new Request(`${URL}?a=1%202&a=3&b=`, {
+    headers: { origin: "https://screen.example", "x-empty": "" },
+  });
   assert.deepEqual(
     ["a", "b", "c"].map((name) => query(request, name)),
     ["1 2", "", ""],
   );
-  assert.equal(header(request, "Origin"), "https://screen.example");
-  assert.equal(header(request, "content-type"), "");
+  assert.deepEqual(header(request, "Origin"), Option$Some("https://screen.example"));
+  assert.deepEqual(header(request, "content-type"), Option$None());
+  assert.deepEqual(header(request, "x-empty"), Option$None());
 });
 
 test("名前が全部同じ Cookie だけを読む", () => {
