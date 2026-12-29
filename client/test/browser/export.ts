@@ -205,7 +205,9 @@ const findBrokenLayouts = (page: Page, screens?: string[], findsBrokenWords = tr
             }
           }
         }
-        for (const row of document.querySelectorAll("#app, header.bar, .buttons, .notice, .actions, li")) {
+        for (const row of document.querySelectorAll(
+          "#app, header.bar, .buttons, .notice, .actions, li, .confirmation, .choices",
+        )) {
           const parts = [...row.querySelectorAll(":scope > :not(h1, dialog)")];
           const { bottom } = row.getBoundingClientRect();
           const boxes = parts.map((part) => part.getBoundingClientRect());
@@ -224,6 +226,12 @@ const findBrokenLayouts = (page: Page, screens?: string[], findsBrokenWords = tr
               problems.push(parts[index]!.outerHTML);
             }
           }
+        }
+        // 確定の「削除」が、行の「削除」と縦に並ぶと、同じ所を 2 度押したときに、確認を読まずに削除することがある
+        const confirm = document.querySelector(".delete")?.getBoundingClientRect();
+        for (const button of confirm ? document.querySelectorAll('li button[aria-label$="を削除"]') : []) {
+          const { left, right } = button.getBoundingClientRect();
+          if (left < confirm!.right && confirm!.left < right) problems.push(button.outerHTML);
         }
         for (const box of document.querySelectorAll("html, .scroll")) {
           if (box.scrollWidth > box.clientWidth) problems.push(box.outerHTML);
@@ -674,6 +682,148 @@ for (const [type, viewports] of [
       // 「もっと見る」が画面の外に出るので、フォーカスは一覧に移る
       await page.getByRole("button", { name: "もっと見る" }).waitFor();
       assert.equal(await page.evaluate(() => document.activeElement?.id), "gallery-list");
+      await page.close();
+    });
+
+    test("確認してから画像を削除し、フォーカスを、やめると元のボタンに、削除すると結果の文に移す", async () => {
+      const { page, problems, images } = await openGallery("no-preference");
+      const sent: string[] = [];
+      const answered = Promise.withResolvers<void>();
+      await page.route("**/api/images/*", async (route) => {
+        sent.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
+        await answered.promise;
+        return route.fulfill({ status: 204 });
+      });
+      const checkLayout = async () => {
+        for (const width of [320, 390, 640, 641, 1440]) {
+          await page.setViewportSize({ width, height: 844 });
+          assert.deepEqual(await findBrokenLayouts(page), [], String(width));
+        }
+        assert.deepEqual(await findBrokenLargeLayouts(page), []);
+        await page.setViewportSize(PC);
+      };
+      await page.getByRole("button", { name: "公開した画像" }).press("Enter");
+      const rows = page.locator("dialog li");
+      await rows.nth(9).waitFor();
+      const isFocused = (locator: Locator) => locator.evaluate((element) => element === document.activeElement);
+
+      // 上の行の確認が閉じると、その分だけ、押した行の確認が、押した所に上がる
+      const upper = rows.nth(4);
+      await upper.getByRole("button", { name: /を削除$/ }).press("Enter");
+      await upper.getByRole("button", { name: /の削除をキャンセル$/ }).waitFor();
+      const lower = rows.nth(5);
+      const lowerButton = lower.getByRole("button", { name: /を削除$/ });
+      await lowerButton.evaluate((button) => button.scrollIntoView({ block: "center" }));
+      const place = await lowerButton.boundingBox();
+      assert.ok(place);
+      const tap = () => page.mouse.click(place.x + place.width / 2, place.y + place.height / 2);
+      await tap();
+      const lowerCancel = lower.getByRole("button", { name: /の削除をキャンセル$/ });
+      await lowerCancel.waitFor();
+      // ダブルクリックの 2 回目では、何もしない。dblclick は、確認を描く前に 2 回とも押すので、分けて押す
+      await page.mouse.down({ clickCount: 2 });
+      await page.mouse.up({ clickCount: 2 });
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await lowerCancel.count(), 1);
+      // 指で押すと、2 回目も 1 と数えるブラウザがある。そのときは「キャンセル」に当たる
+      await tap();
+      await lowerCancel.waitFor({ state: "detached" });
+      assert.deepEqual(sent, []);
+      assert.equal(await rows.count(), 10);
+
+      const button = rows.nth(2).getByRole("button", { name: / の Looks good を削除$/ });
+      await button.press("Enter");
+      const cancel = page.getByRole("button", { name: / の Looks good の削除をキャンセル$/ });
+      await cancel.waitFor();
+      assert.equal(await isFocused(cancel), true);
+      // 同じ行に「削除」が 2 つ並ばない
+      assert.equal(await button.count(), 0);
+      await checkLayout();
+      // 「キャンセル」にフォーカスがあるので、続けて Enter を押しても削除しない
+      await page.keyboard.press("Enter");
+      await cancel.waitFor({ state: "detached" });
+      assert.equal(await isFocused(button), true);
+      assert.deepEqual(sent, []);
+
+      await page.keyboard.press("Enter");
+      const confirm = page.getByRole("button", { name: / の Looks good の削除を確定$/ });
+      await cancel.waitFor();
+      // Safari は、設定によって Tab キーでボタンに移らない
+      if (type !== webkit) {
+        await page.keyboard.press("Shift+Tab");
+        assert.equal(await isFocused(confirm), true);
+      }
+      // 次の行の画像を、消した後も作り直さないことを見る
+      await rows
+        .nth(3)
+        .locator("img")
+        .evaluate((image) => {
+          Object.assign(window, { image });
+        });
+      await confirm.press("Enter");
+      await page.getByText("削除しています").waitFor();
+      // 待つ間も、フォーカスは押したボタンに残り、もう一度押しても送らない
+      assert.equal(await isFocused(confirm), true);
+      await checkLayout();
+      await page.keyboard.press("Enter");
+      answered.resolve();
+      await page.getByText("削除しました").waitFor();
+      assert.equal(await isFocused(page.locator("#delete-result")), true);
+      assert.deepEqual(sent, [`DELETE /api/images/${images[2]!.id}`]);
+      assert.equal(await rows.count(), 9);
+      assert.equal(
+        await rows
+          .nth(2)
+          .locator("img")
+          .evaluate((image) => image === Object(window).image),
+        true,
+      );
+      await page.getByText("9 枚を表示しています".replace(" ", "\u{a0}")).waitFor();
+      await checkLayout();
+      assert.deepEqual(problems, []);
+      await page.close();
+    });
+
+    test("削除できなければ、画像を残して理由を出し、受け付けられたら一覧から外す", async () => {
+      const { page } = await openGallery("no-preference");
+      const answers = [401, 500, 404, 202];
+      await page.route("**/api/images/*", (route) => route.fulfill({ status: answers.shift()! }));
+      await page.getByRole("button", { name: "公開した画像" }).press("Enter");
+      const rows = page.locator("dialog li");
+      await rows
+        .nth(6)
+        .getByRole("button", { name: /を削除$/ })
+        .press("Enter");
+      const confirm = page.getByRole("button", { name: /の削除を確定$/ });
+      for (const text of [
+        "ログインの有効期限が切れています",
+        "削除できたか確認できませんでした",
+        "この画像を削除できませんでした",
+      ]) {
+        // 一覧の下の端で失敗しても、理由とボタンが見える
+        await confirm.evaluate((button) => button.scrollIntoView({ block: "end" }));
+        await confirm.press("Enter");
+        await page.locator(".error", { hasText: text }).waitFor();
+        const list = await page.locator(".scroll").boundingBox();
+        const area = await page.locator(".confirmation").boundingBox();
+        assert.ok(list && area);
+        assert.ok(list.y <= area.y && area.y + area.height <= list.y + list.height + 1, JSON.stringify([list, area]));
+        assert.equal(await rows.count(), 10);
+        for (const width of [320, 390, 641, 1440]) {
+          await page.setViewportSize({ width, height: 844 });
+          assert.deepEqual(await findBrokenLayouts(page), [], `${width} ${text}`);
+        }
+        assert.deepEqual(await findBrokenLargeLayouts(page), [], text);
+        await page.setViewportSize(PC);
+      }
+      await confirm.press("Enter");
+      await page.getByText("削除を受け付けました").waitFor();
+      assert.equal(await rows.count(), 9);
+      for (const width of [320, 390, 641, 1440]) {
+        await page.setViewportSize({ width, height: 844 });
+        assert.deepEqual(await findBrokenLayouts(page), [], String(width));
+      }
+      assert.deepEqual(await findBrokenLargeLayouts(page), []);
       await page.close();
     });
 

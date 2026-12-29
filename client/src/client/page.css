@@ -129,7 +129,8 @@ header .name {
 }
 
 .export,
-.publish {
+.publish,
+.delete {
   padding: 0 1rem;
   color: #111;
   background: var(--text);
@@ -137,12 +138,14 @@ header .name {
 }
 
 .export:focus-visible,
-.publish:focus-visible {
+.publish:focus-visible,
+.delete:focus-visible {
   outline-offset: 2px;
 }
 
 .export:disabled,
-.publish:disabled {
+.publish:disabled,
+.delete[aria-disabled="true"] {
   color: var(--muted);
   background: var(--line);
   cursor: default;
@@ -219,6 +222,8 @@ svg {
 /* 言葉の途中で折り返さない。Safari は「、」の後ろでも折り返さなくなるので、文には wbr を置く */
 .hint p,
 .notice p,
+.confirmation p,
+.result p,
 .more p {
   word-break: keep-all;
   overflow-wrap: anywhere;
@@ -301,7 +306,7 @@ dialog {
 
 dialog[open] {
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto auto 1fr;
 }
 
 dialog header.bar {
@@ -313,7 +318,19 @@ h2 {
   font-size: 1rem;
 }
 
+.result {
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--bar);
+}
+
+/* 読み上げるためにフォーカスを移すだけで、操作はできない */
+.result:focus {
+  outline: none;
+}
+
 .scroll {
+  grid-row: 3;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -336,7 +353,7 @@ li {
   flex-wrap: wrap;
   align-items: center;
   gap: 0 1rem;
-  padding: 0.75rem 1rem;
+  padding: 0.75rem 0.5rem 0.75rem 1rem;
   border-bottom: 1px solid var(--line);
 }
 
@@ -375,6 +392,45 @@ li {
   font-variant-numeric: tabular-nums;
 }
 
+.link {
+  text-decoration: underline;
+}
+
+.link[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
+}
+
+li > .link {
+  margin-left: auto;
+}
+
+.confirmation {
+  box-sizing: border-box;
+  container-type: inline-size;
+  flex: 1 0 100%;
+  padding: 0.75rem 0.5rem 0 0;
+}
+
+.confirmation [role="status"]:not(:empty) {
+  margin-top: 0.5rem;
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+/* 2 つのボタンが縦に並ぶと、「削除」も右端に来る。同じ所を 2 度押したときに当たらないように、左に離す */
+@container (width < 12rem) {
+  .choices {
+    justify-content: space-between;
+  }
+}
+
 .more {
   display: grid;
   justify-items: center;
@@ -389,12 +445,6 @@ li {
 
 .more button {
   justify-self: center;
-  text-decoration: underline;
-}
-
-.more button[aria-disabled="true"] {
-  color: var(--muted);
-  cursor: default;
 }
 
 @media (max-width: 40rem) {
@@ -404,7 +454,7 @@ li {
 
   li {
     gap: 0 0.75rem;
-    padding: 0.5rem 0.75rem;
+    padding: 0.5rem 0.25rem 0.5rem 0.75rem;
   }
 
   .picture {
@@ -416,6 +466,8 @@ li {
 @media (max-width: 19rem) {
   .hint p,
   .notice p,
+  .confirmation p,
+  .result p,
   .more p {
     word-break: normal;
   }
