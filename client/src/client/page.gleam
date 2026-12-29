@@ -14,6 +14,7 @@ import core/login_failure.{
   type LoginFailure, Cancelled, Failed, NotInvited, NotStarted, TooManyTries,
 }
 import gleam/int
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import lustre
@@ -458,17 +459,10 @@ pub fn view(model: Model) -> Element(Message) {
       case model.image {
         None ->
           html.div([attribute.class("hint")], [
-            html.p([], [
-              html.text("GIF、PNG、JPEG、WebP を開くか、"),
-              html.wbr([]),
-              html.text("ここにドロップしてください。"),
-            ]),
-            html.p([], [
-              html.text("開いた画像は、"),
-              html.wbr([]),
-              html.text("この端末の外に送りません。"),
-            ]),
-            html.p([], [html.text("発行するときは、書き出した GIF だけを送ります。")]),
+            html.p([], view_text("画像を選択するか、ここにドロップしてください。")),
+            html.p([], view_text("GIF、PNG、JPEG、WebP に対応しています。")),
+            html.p([], view_text("選択した画像は、この端末の外に送信されません。")),
+            html.p([], view_text("公開するときは、作成した GIF だけを送信します。")),
           ])
         Some(_) -> element.none()
       },
@@ -500,7 +494,7 @@ fn shown_name(image: Option(Image)) -> String {
 fn view_picker(is_disabled is_disabled: Bool) -> Element(Message) {
   html.label([attribute.class("picker")], [
     icon("M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5h.01"),
-    html.text("画像を開く"),
+    html.text("画像を選択"),
     html.input([
       attribute.type_("file"),
       attribute.disabled(is_disabled),
@@ -544,14 +538,14 @@ fn view_export(is_disabled is_disabled: Bool) -> Element(Message) {
       attribute.disabled(is_disabled),
       event.on_click(UserClickedExport),
     ],
-    [html.text("書き出す")],
+    [html.text("GIF を作成")],
   )
 }
 
 fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
   case notice {
     Opening(name:) -> [
-      html.p([], [html.text("「" <> name <> "」を開いています。")]),
+      html.p([], [html.text("「"), html.text(name), ..view_text("」を読み込んでいます。")]),
       html.button(
         [attribute.type_("button"), event.on_click(UserCancelledOpening)],
         [html.text("中止")],
@@ -559,23 +553,23 @@ fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
     ]
     FailedToOpen(name:, error:) -> [
       html.p([attribute.class("error")], [
-        html.text("「" <> name <> "」: " <> source.describe_error(error)),
+        html.text("「"),
+        html.text(name),
+        ..view_text("」: " <> source.describe_error(error))
       ]),
     ]
     FailedToPlay -> [
-      html.p([attribute.class("error")], [
-        html.text("次のコマを表示できなかったので、再生を止めました。"),
-      ]),
+      view_error("次のフレームを表示できなかったため、再生を停止しました。"),
     ]
     Exporting -> [
-      html.p([], [html.text("書き出しています。")]),
+      html.p([], view_text("GIF を作成しています。")),
       html.button(
         [attribute.type_("button"), event.on_click(UserCancelledExporting)],
         [html.text("中止")],
       ),
     ]
     Exported(gif:) -> {
-      let text = "書き出しました（" <> format_size(gif.bytes) <> "）。"
+      let text = "GIF を作成しました（" <> format_size(gif.bytes) <> "）。"
       case account {
         LoggedIn -> {
           let checked = publish.check(gif)
@@ -584,7 +578,7 @@ fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
             Error(error) -> publish.describe_gif_error(error)
           }
           [
-            html.p([], [html.text(text <> reason)]),
+            html.p([], view_text(text <> reason)),
             view_actions(gif, view_publish(is_disabled: checked != Ok(Nil))),
           ]
         }
@@ -594,31 +588,27 @@ fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
         | LoggingIn
         | LoggingOut
         | JustLoggedOut -> [
-          html.p([], [html.text(text)]),
+          html.p([], view_text(text)),
           view_actions(gif, element.none()),
         ]
       }
     }
     Publishing -> [
-      html.p([], [html.text("発行しています。終わるまで、このページを閉じないでください。")]),
+      html.p([], view_text("公開しています。完了するまで、このページを閉じないでください。")),
     ]
     FailedToPublish(gif:, error:) -> [
-      html.p([attribute.class("error")], [
-        html.text(publish.describe_error(error)),
-      ]),
+      view_error(publish.describe_error(error)),
       view_actions(gif, view_publish(is_disabled: !publish.can_retry(error))),
     ]
     Published(gif:, url:) -> [
       html.p([], [
-        html.text("発行しました。"),
+        html.text("公開しました。"),
         html.span([attribute.class("url")], [html.text(url)]),
       ]),
       view_actions(gif, element.none()),
     ]
     FailedToExport -> [
-      html.p([attribute.class("error")], [
-        html.text("書き出せませんでした。画像を開き直してから、もう一度試してください。"),
-      ]),
+      view_error("GIF を作成できませんでした。画像を選択し直してから、もう一度お試しください。"),
     ]
     ReturnedWithoutLogin(failure:) -> {
       let is_error = case failure {
@@ -627,26 +617,59 @@ fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
         NotStarted | Failed | TooManyTries | NotInvited -> True
       }
       [
-        html.p([attribute.classes([#("error", is_error)])], [
-          html.text(account.describe_failure(failure)),
-        ]),
+        html.p(
+          [attribute.classes([#("error", is_error)])],
+          view_text(account.describe_failure(failure)),
+        ),
       ]
     }
     FailedToCheckLogin -> [
-      html.p([attribute.class("error")], [
-        html.text("ログインしているかを確かめられませんでした。"),
-      ]),
+      view_error("ログインの状態を確認できませんでした。"),
     ]
     FailedToStartLogin -> [
-      html.p([attribute.class("error")], [
-        html.text("ログインを始められませんでした。時間をおいて、もう一度試してください。"),
-      ]),
+      view_error("ログインを開始できませんでした。時間をおいて、もう一度お試しください。"),
     ]
     FailedToLogOut -> [
-      html.p([attribute.class("error")], [
-        html.text("ログアウトできませんでした。もう一度試してください。"),
-      ]),
+      view_error("ログアウトできませんでした。もう一度お試しください。"),
     ]
+  }
+}
+
+fn view_error(text: String) -> Element(Message) {
+  html.p([attribute.class("error")], view_text(text))
+}
+
+// こちらで書いた文だけに使う。ファイル名などは、空白や改行を変えないように、別に出す。
+//
+// 言葉の途中で折り返さないように、折り返してよい所に wbr を置く。
+// 「を」は助詞にしか使わないので、その後ろは言葉の切れ目になる。
+// 数と単位が離れず、助詞が行の初めに来ないように、その間の空白は、折り返さない空白にする
+fn view_text(text: String) -> List(Element(Message)) {
+  let text = {
+    use text, digit <- list.fold(string.to_graphemes("0123456789"), text)
+    string.replace(text, digit <> " ", digit <> "\u{a0}")
+  }
+  let text = {
+    use text, particle <- list.fold(["を", "の"], text)
+    string.replace(text, " " <> particle, "\u{a0}" <> particle)
+  }
+  ["、", "。", "を"]
+  |> list.fold(text, fn(text, end) { string.replace(text, end, end <> "\n") })
+  |> string.split("\n")
+  |> list.filter(fn(part) { part != "" })
+  |> list.map(view_part)
+  |> list.intersperse([html.wbr([])])
+  |> list.flatten
+}
+
+// ブラウザは「」」の後ろでも折り返すので、「を」が行の初めに来ないように、「」を」をまとめる
+fn view_part(part: String) -> List(Element(Message)) {
+  case string.ends_with(part, "」を") {
+    True -> [
+      html.text(string.drop_end(part, 2)),
+      html.span([attribute.class("joined")], [html.text("」を")]),
+    ]
+    False -> [html.text(part)]
   }
 }
 
@@ -672,7 +695,7 @@ fn view_publish(is_disabled is_disabled: Bool) -> Element(Message) {
       attribute.disabled(is_disabled),
       event.on_click(UserClickedPublish),
     ],
-    [html.text("発行する")],
+    [html.text("公開する")],
   )
 }
 

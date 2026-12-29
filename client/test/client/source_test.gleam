@@ -9,9 +9,9 @@ pub fn check_file_size_test() {
 
 pub fn describe_error_shows_limit_test() {
   assert source.describe_error(open_error.TooManyBytes)
-    == "ファイルが大きすぎます。30MB までの画像を選んでください。"
+    == "ファイルが大きすぎます。30 MB 以下の画像を選択してください。"
   assert source.describe_error(open_error.TooManyPixels)
-    == "画像の縦と横が大きすぎます。GIF は 400 万画素、静止画は 5000 万画素まで開けます。"
+    == "画像の縦横のサイズが大きすぎます。GIF は 400 万画素、静止画は 5000 万画素まで対応しています。"
 }
 
 pub fn still_image_is_not_animation_test() {

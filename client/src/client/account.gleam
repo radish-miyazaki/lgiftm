@@ -94,10 +94,10 @@ fn read(answer: Answer, decoder: Decoder(a)) -> Result(a, AccountError) {
 
 pub fn describe_failure(failure: LoginFailure) -> String {
   case failure {
-    Cancelled -> "ログインを取り消しました。"
-    NotStarted -> "ログインを確かめられませんでした。もう一度ログインしてください。"
-    Failed -> "ログインできませんでした。もう一度試してください。"
-    TooManyTries -> "ログインの回数が多すぎます。しばらく待ってから、もう一度試してください。"
-    NotInvited -> "招待された人だけが発行できます。"
+    Cancelled -> "ログインをキャンセルしました。"
+    NotStarted -> "ログインを確認できませんでした。もう一度ログインしてください。"
+    Failed -> "ログインできませんでした。もう一度お試しください。"
+    TooManyTries -> "ログインの試行回数が多すぎます。しばらくしてから、もう一度お試しください。"
+    NotInvited -> "画像を公開できるのは、招待された人だけです。"
   }
 }

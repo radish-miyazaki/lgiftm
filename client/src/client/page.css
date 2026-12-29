@@ -25,7 +25,7 @@ p {
 
 .bar {
   display: grid;
-  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) 1fr;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
   align-items: center;
   gap: 0.5rem;
   min-height: 3.25rem;
@@ -106,7 +106,7 @@ button:focus-visible {
   cursor: default;
 }
 
-/* 「画像を開く」と「GitHub でログイン」を、幅 320px でも 1 行に並べる */
+/* 「画像を選択」と「GitHub でログイン」を、幅 320px でも 1 行に並べる */
 @media (max-width: 24rem) {
   .picker,
   .account {
@@ -180,9 +180,14 @@ svg {
   text-align: center;
 }
 
-/* 言葉の途中で折り返さない。Safari は「、」でも折り返さないので、長い文には wbr を置く */
-.hint p {
+/* 言葉の途中で折り返さない。Safari は「、」の後ろでも折り返さなくなるので、文には wbr を置く */
+.hint p,
+.notice p {
   word-break: keep-all;
+}
+
+.joined {
+  white-space: nowrap;
 }
 
 .notice {
@@ -221,6 +226,7 @@ svg {
 
 /* 1 回押すか、ダブルクリックで、URL の全体を選べる */
 .url {
+  display: block;
   -webkit-user-select: all;
   user-select: all;
 }

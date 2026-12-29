@@ -4,6 +4,18 @@ import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import { type Browser, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
 import { start } from "../../../server/test/server/build_output.ts";
+import * as login_failure from "../../build/dev/javascript/core/core/login_failure.mjs";
+import * as publish_failure from "../../build/dev/javascript/core/core/publish_failure.mjs";
+import * as account from "../../build/dev/javascript/client/client/account.mjs";
+import * as screen from "../../build/dev/javascript/client/client/page.mjs";
+import * as open_error from "../../build/dev/javascript/client/client/platform/open_error.mjs";
+import {
+  ExportedGif$ExportedGif,
+  PublishError$Refused,
+  PublishError$RequestFailed,
+} from "../../build/dev/javascript/client/client/publish.mjs";
+import { Option$None, Option$Some } from "../../build/dev/javascript/gleam_stdlib/gleam/option.mjs";
+import { to_string } from "../../build/dev/javascript/lustre/lustre/element.mjs";
 import { write } from "../../src/client/gif/gif_writer.ts";
 
 const PHONE = { width: 390, height: 844 };
@@ -89,10 +101,119 @@ const measureOverflow = (page: Page) =>
     document.documentElement.scrollHeight - innerHeight,
   ]);
 
-const open = (page: Page, file: File) => page.getByLabel("画像を開く").setInputFiles(file);
+const open = (page: Page, file: File) => page.getByLabel("画像を選択").setInputFiles(file);
+
+// 全部の知らせと、ログインの状態ごとの画面の HTML
+function createScreens(): string[] {
+  const gif = (bytes: number, frames = 1) => ExportedGif$ExportedGif(new Blob(), "blob:a", bytes, frames, "a");
+  const publishErrors = [
+    PublishError$RequestFailed(),
+    ...[
+      publish_failure.PublishFailure$InvalidRequest(),
+      publish_failure.PublishFailure$NotLoggedIn(),
+      publish_failure.PublishFailure$NotAllowed(),
+      publish_failure.PublishFailure$TooLarge(),
+      publish_failure.PublishFailure$DailyLimitReached(),
+      publish_failure.PublishFailure$Stopped(),
+      publish_failure.PublishFailure$Running(),
+      publish_failure.PublishFailure$Failed(),
+    ].map((failure) => PublishError$Refused(failure)),
+  ];
+  const name = "スクリーンショット 2026-12-29 10.30.45.png";
+  const notices = [
+    screen.Notice$Opening("a.gif"),
+    screen.Notice$Opening(name),
+    screen.Notice$FailedToOpen(name, open_error.OpenError$Unsupported()),
+    ...[
+      open_error.OpenError$Unsupported(),
+      open_error.OpenError$Broken(),
+      open_error.OpenError$TooManyBytes(),
+      open_error.OpenError$TooManyPixels(),
+      open_error.OpenError$TooManyFrames(),
+      open_error.OpenError$TooNarrow(),
+      open_error.OpenError$TooSlow(),
+      open_error.OpenError$WorkerFailed(),
+    ].map((error) => screen.Notice$FailedToOpen("a.gif", error)),
+    screen.Notice$FailedToPlay(),
+    screen.Notice$Exporting(),
+    ...[gif(1), gif(5_000_001), gif(1, 301)].map((exported) => screen.Notice$Exported(exported)),
+    screen.Notice$FailedToExport(),
+    screen.Notice$Publishing(),
+    ...publishErrors.map((error) => screen.Notice$FailedToPublish(gif(1), error)),
+    screen.Notice$Published(gif(1), `https://img.example/i/${"a".repeat(26)}.gif`),
+    ...[
+      login_failure.LoginFailure$Cancelled(),
+      login_failure.LoginFailure$NotStarted(),
+      login_failure.LoginFailure$Failed(),
+      login_failure.LoginFailure$TooManyTries(),
+      login_failure.LoginFailure$NotInvited(),
+    ].map((failure) => screen.Notice$ReturnedWithoutLogin(failure)),
+    screen.Notice$FailedToCheckLogin(),
+    screen.Notice$FailedToStartLogin(),
+    screen.Notice$FailedToLogOut(),
+  ];
+  const image = Option$Some(screen.Image$Still("長い名前のスクリーンショット 2026-12-29.png"));
+  return [
+    ...notices.map((notice) => screen.Model$Model(image, Option$Some(notice), account.Account$LoggedIn())),
+    ...[account.Account$LoggedOut(), account.Account$LoggedIn()].map((state) =>
+      screen.Model$Model(Option$None(), Option$None(), state),
+    ),
+  ].map((model) => to_string(screen.view(model)));
+}
+
+// 画面の HTML を順に出し、途中で折り返した言葉と、助詞などで始まる行と、画面からはみ出すか重なった部品を返す
+const findBrokenLayouts = (page: Page, screens: string[]) =>
+  page.evaluate((screens) => {
+    const problems: string[] = [];
+    for (const screen of screens) {
+      document.querySelector("#app")!.innerHTML = screen;
+      const texts = document.createTreeWalker(document.querySelector("#app")!, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) {
+        const { currentNode: node } = texts;
+        // URL とファイル名は、どこで折り返してもよい
+        if (/\.(gif|png)$/.test(node.nodeValue!)) continue;
+        // 空白と wbr と、「 の前だけで折り返す。wbr の前後は、別のノードになっている
+        for (const word of node.nodeValue!.matchAll(/「?[^ 「]+/g)) {
+          const range = document.createRange();
+          range.setStart(node, word.index);
+          range.setEnd(node, word.index + word[0].length);
+          const lines = [...range.getClientRects()];
+          if (lines.some((line, index) => index > 0 && line.left < lines[index - 1]!.right - 1)) problems.push(word[0]);
+        }
+      }
+      for (const paragraph of document.querySelectorAll("p")) {
+        const letters = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+        let bottom = Infinity;
+        while (letters.nextNode()) {
+          const { currentNode: node } = letters;
+          for (const { 0: letter, index } of node.nodeValue!.matchAll(/./gu)) {
+            const range = document.createRange();
+            range.setStart(node, index);
+            range.setEnd(node, index + letter.length);
+            const box = range.getBoundingClientRect();
+            if (box.width === 0) continue;
+            if (box.top >= bottom && /[をの、。」）]/.test(letter)) problems.push(node.nodeValue!.slice(index));
+            bottom = box.bottom - 1;
+          }
+        }
+      }
+      for (const selector of ["header.bar", ".notice", ".actions"]) {
+        let left = 0;
+        for (const part of document.querySelectorAll(`${selector} > :not(h1)`)) {
+          const box = part.getBoundingClientRect();
+          if (box.width === 0) continue;
+          const isStacked = selector === ".notice" && getComputedStyle(part.parentElement!).flexDirection === "column";
+          if (box.left < (isStacked ? 0 : left) || box.right > innerWidth) problems.push(part.outerHTML);
+          left = box.right;
+        }
+      }
+      if (document.documentElement.scrollWidth > innerWidth) problems.push(screen);
+    }
+    return problems;
+  }, screens);
 
 async function exportGif(page: Page): Promise<Buffer> {
-  await page.getByRole("button", { name: "書き出す" }).click();
+  await page.getByRole("button", { name: "GIF を作成" }).click();
   const link = page.getByRole("link", { name: "ダウンロード" });
   const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
   assert.equal(download.suggestedFilename(), "lgtm.gif");
@@ -222,7 +343,7 @@ for (const [type, viewports] of [
 
       test(`ログインできずに戻った理由を、1 回だけ出す: ${size}`, async () => {
         const { page, problems } = await openPage(browser, viewport, "reduce", "/?login=not-invited");
-        const notice = page.getByText("招待された人だけが発行できます。");
+        const notice = page.getByText("画像を公開できるのは、招待された人だけです。");
         await notice.waitFor();
         assert.equal(page.url(), `${origin}/`);
         assert.deepEqual(await measureOverflow(page), [0, 0]);
@@ -261,7 +382,7 @@ for (const [type, viewports] of [
       });
     }
 
-    test("狭い画面でも、「画像を開く」と「GitHub でログイン」を 1 行に並べる", async () => {
+    test("狭い画面でも、「画像を選択」と「GitHub でログイン」を 1 行に並べる", async () => {
       const { page, problems } = await openPage(browser, PC, "reduce");
       for (const width of [320, 384, 385, 390]) {
         await page.setViewportSize({ width, height: 844 });
@@ -271,6 +392,17 @@ for (const [type, viewports] of [
         assert.ok(picker.x >= 0 && picker.x + picker.width <= login.x && login.x + login.width <= width, String(width));
         assert.deepEqual([picker.height, login.height], [44, 44], String(width));
         assert.deepEqual(await measureOverflow(page), [0, 0], String(width));
+      }
+      assert.deepEqual(problems, []);
+      await page.close();
+    });
+
+    test("狭い画面でも、言葉の途中で折り返さず、行を助詞で始めず、ボタンを重ねない", async () => {
+      const { page, problems } = await openPage(browser, PC, "reduce");
+      const screens = createScreens();
+      for (const width of [320, 360, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        assert.deepEqual(await findBrokenLayouts(page, screens), [], String(width));
       }
       assert.deepEqual(problems, []);
       await page.close();
@@ -303,7 +435,7 @@ for (const [type, viewports] of [
       await open(page, gif);
 
       const widths = [320, 390, 640, 641, 1440];
-      const publish = page.getByRole("button", { name: "発行する" });
+      const publish = page.getByRole("button", { name: "公開する" });
       // 文もボタンも画面の中に収まり、ボタンが 1 行に並ぶ。「ダウンロード」の場所を返す
       const checkLayout = async (hasPublish: boolean) => {
         const places = [];
@@ -342,14 +474,14 @@ for (const [type, viewports] of [
             }),
         );
 
-      await page.getByRole("button", { name: "書き出す" }).click();
+      await page.getByRole("button", { name: "GIF を作成" }).click();
       await page.getByRole("link", { name: "ダウンロード" }).waitFor();
-      // ログインの確認が書き出しの後に終わっても、「ダウンロード」の場所に「発行する」は出ない
+      // ログインの確認が書き出しの後に終わっても、「ダウンロード」の場所に「公開する」は出ない
       const places = await checkLayout(false);
       session.resolve();
       await publish.waitFor();
       assert.deepEqual(await checkLayout(true), places);
-      // 「中止」を押すのが遅れても、「発行する」には当たらない
+      // 「中止」を押すのが遅れても、「公開する」には当たらない
       for (const width of widths) {
         await page.setViewportSize({ width, height: 844 });
         const cancel = await measureCancel();
@@ -360,12 +492,26 @@ for (const [type, viewports] of [
       await publish.click();
       await page.getByText(url, { exact: true }).waitFor();
       await checkLayout(false);
+      // URL は次の行の左端から始まり、1 回押すと、URL だけが選ばれる
+      const [text, link] = await page.locator(".notice p").evaluate((paragraph) =>
+        [paragraph.firstChild!, paragraph.querySelector(".url")!.firstChild!].map((node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const { left, top, bottom } = range.getBoundingClientRect();
+          return { left, top, bottom };
+        }),
+      );
+      assert.ok(text && link);
+      assert.equal(link.left, text.left);
+      assert.ok(link.top >= text.bottom - 1);
+      await page.locator(".url").click();
+      assert.equal(await page.evaluate(() => String(getSelection())), url);
       assert.deepEqual(problems, []);
 
       // 断られると、ブラウザもコンソールに書くので、ここからは problems を見ない
-      await page.getByRole("button", { name: "書き出す" }).click();
+      await page.getByRole("button", { name: "GIF を作成" }).click();
       await publish.click();
-      await page.getByText("ログインの期限が切れています").waitFor();
+      await page.getByText("ログインの有効期限が切れています").waitFor();
       await checkLayout(true);
       assert.deepEqual(sent, Array(2).fill("POST /api/images lgtm image/gif"));
       await page.close();

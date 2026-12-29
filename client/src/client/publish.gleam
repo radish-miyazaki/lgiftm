@@ -133,37 +133,38 @@ pub fn can_retry(error: PublishError) -> Bool {
   }
 }
 
-const unpublishable = "この GIF は発行できません。"
+const unpublishable = "この GIF は公開できません。"
 
 fn describe_too_large() -> String {
-  int.to_string(limit.max_gif_bytes / 1_000_000) <> " MB を超えたので、発行できません。"
+  int.to_string(limit.max_gif_bytes / 1_000_000) <> " MB を超えているため、公開できません。"
 }
 
 pub fn describe_gif_error(error: GifError) -> String {
   case error {
     InvalidSize(error: limit.TooLarge(bytes: _)) -> describe_too_large()
     InvalidSize(error: limit.Empty) -> unpublishable
-    TooManyFrames -> int.to_string(limit.max_gif_frames) <> " コマを超えたので、発行できません。"
+    TooManyFrames ->
+      "フレーム数が " <> int.to_string(limit.max_gif_frames) <> " を超えているため、公開できません。"
   }
 }
 
-// 「書き出す」を押すと番号が変わるので、どのボタンかを書く
-const try_again = "もう一度「発行する」を押してください。"
+// 「GIF を作成」を押すと番号が変わるので、どのボタンかを書く
+const try_again = "もう一度「公開する」を押してください。"
 
 pub fn describe_error(error: PublishError) -> String {
   case error {
     RequestFailed ->
-      "発行できたかを確かめられませんでした。" <> try_again <> "もう発行できていれば、その URL を表示します。"
+      "公開できたか確認できませんでした。" <> try_again <> "すでに公開されている場合は、その URL を表示します。"
     Refused(failure:) ->
       case failure {
         InvalidRequest | InvalidGif -> unpublishable
         TooLarge -> describe_too_large()
-        NotLoggedIn -> "ログインの期限が切れています。別のタブでこのページを開き、ログインしてから、" <> try_again
-        NotAllowed -> "招待された人だけが発行できます。"
-        DailyLimitReached -> "今日の分は、もう発行できません。次に発行できるのは、日本時間の 0 時からです。"
-        TotalLimitReached | Stopped -> "いまは、だれも発行できません。"
-        Running -> "前に送った発行が続いています。しばらく待ってから、" <> try_again
-        KeyUsed | Failed -> "発行できませんでした。" <> try_again
+        NotLoggedIn -> "ログインの有効期限が切れています。別のタブでこのページを開いてログインしてから、" <> try_again
+        NotAllowed -> "画像を公開できるのは、招待された人だけです。"
+        DailyLimitReached -> "今日はこれ以上公開できません。日本時間の 0 時を過ぎると、また公開できます。"
+        TotalLimitReached | Stopped -> "現在、画像の公開を停止しています。"
+        Running -> "前の公開処理が続いています。しばらく待ってから、" <> try_again
+        KeyUsed | Failed -> "公開できませんでした。" <> try_again
       }
   }
 }
