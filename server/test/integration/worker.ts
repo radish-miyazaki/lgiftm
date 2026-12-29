@@ -85,6 +85,50 @@ test("GIF を発行し、公開用の bucket に置いた画像の URL を返す
   for (const [index, [key, gif]] of sent.entries()) assert.deepEqual(await publish(key, gif), urls[index]);
 });
 
+test("1 時間ごとの片付けが、削除中の画像を、本物の binding の先から消す", async () => {
+  const bindings = await miniflare.getBindings<
+    Record<"IMAGES" | "STOPPED" | "UPLOADS", R2Bucket> & { DATABASE: D1Database }
+  >();
+  const { DATABASE: database, IMAGES: images, STOPPED: stopped, UPLOADS: uploads } = bindings;
+  const worker = await miniflare.getWorker();
+  const clean = () => worker.scheduled({ scheduledTime: new Date(), cron: "0 * * * *" });
+  const readKeys = () =>
+    Promise.all([images, stopped, uploads].map(async (bucket) => (await bucket.list()).objects.map(({ key }) => key)));
+
+  // 前のテストで発行した 2 枚のうち、1 枚を 1 時間より前に消したことにする
+  const { results } = await database.prepare("SELECT id FROM images ORDER BY id").all<{ id: string }>();
+  const [deleted, kept] = results.map(({ id }) => id);
+  assert.ok(deleted && kept);
+  await database
+    .prepare("UPDATE images SET state = 'deleting', state_changed_at = unixepoch() - 3600 WHERE id = ?1")
+    .bind(deleted)
+    .run();
+  for (const [bucket, key] of [
+    [stopped, `i/${deleted}.gif`],
+    [uploads, `upload/${deleted}.gif`],
+  ] as const) {
+    await bucket.put(key, GIF);
+  }
+
+  // 最初の回は、日時を書くだけ
+  assert.equal((await clean()).outcome, "ok");
+  assert.deepEqual(
+    (await readKeys()).map((keys) => keys.length),
+    [2, 2, 1],
+  );
+  assert.equal((await clean()).outcome, "ok");
+  assert.deepEqual(await readKeys(), [[`i/${kept}.gif`], ["last-run.txt"], []]);
+  const rows = await database.prepare("SELECT id FROM images").all<{ id: string }>();
+  assert.deepEqual(
+    rows.results.map(({ id }) => id),
+    [kept],
+  );
+
+  // D1 が過去に戻ると、失敗として記録される
+  await database.prepare("UPDATE health SET last_run_at = 1").run();
+  assert.equal((await clean()).outcome, "exception");
+});
+
 test("ほかのパスは、画面の HTML とヘッダーを返す", async () => {
   for (const path of ["/", "/none"]) {
     const response = await get(path);

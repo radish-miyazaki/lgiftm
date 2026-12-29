@@ -39,6 +39,7 @@ export const createEnv = (database: Database) => ({
   LOGIN_LIMITER: LIMITER,
   UPLOADS: UNUSED_BUCKET,
   IMAGES: UNUSED_BUCKET,
+  STOPPED: UNUSED_BUCKET,
 });
 
 // waitUntil は、応答を返した後も続ける処理を受け取る

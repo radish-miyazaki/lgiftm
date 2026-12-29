@@ -2,6 +2,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { App$App } from "./account/login.mjs";
 import { Environment$Environment, handle } from "./api.mjs";
+import { run } from "./image/cleanup.mjs";
 import { Destination$Destination } from "./image/publish_request.mjs";
 import { check_range, copy, Steps$Steps } from "./image/upload.mjs";
 import type { Database } from "./platform/d1.ts";
@@ -21,6 +22,8 @@ type Env = {
   // 検査前の画像を置く bucket
   UPLOADS: Bucket;
   IMAGES: Bucket;
+  // 運営者が止めた画像と、片付けが前回動いた日時を置く bucket
+  STOPPED: Bucket;
 };
 type Context = {
   exports: { UploadSteps: Pick<UploadSteps, "checkRange" | "copy"> };
@@ -67,5 +70,14 @@ export default {
     // 応答を受け取る前に接続が切れても、発行を終えるか、同じ番号で送り直せるようにするまで続ける
     context.waitUntil(reply);
     return toResponse(await reply);
+  },
+
+  // Cloudflare に登録した Cron から呼ばれる。
+  // 1 時間たったかを秒で比べるので、呼ばれた時刻の早い遅いで変わらないように、予定の時刻を渡す
+  async scheduled(controller, env) {
+    const scheduledSeconds = Math.floor(controller.scheduledTime / 1000);
+    const isDone = await run(env.DATABASE, env.IMAGES, env.STOPPED, env.UPLOADS, scheduledSeconds);
+    // Cloudflare の実行の記録で、失敗と分かるようにする
+    if (!isDone) throw new Error("片付けが終わらなかった。理由は、この前のログにある");
   },
 } satisfies ExportedHandler<Env>;
