@@ -15,6 +15,8 @@ type Options = {
   headers?: Record<string, string>;
   bytes?: Uint8Array;
   length?: string | null;
+  // 本文の途中で起きる失敗
+  error?: Error;
   waitUntil?: (promise: Promise<unknown>) => void;
 };
 
@@ -26,7 +28,8 @@ async function createDatabase() {
 
 async function create(context: TestContext) {
   const database = await createDatabase();
-  const exec = async (sql: string) => (await database.batch([database.prepare(sql)]))[0]!.results.map(Object);
+  const exec = async (sql: string) =>
+    (await database.batch([database.prepare(sql)]))[0]!.results.map((row) => ({ ...Object(row) }));
   await exec("INSERT INTO accounts (id, is_allowed) VALUES (7, 1)");
   await exec(
     `INSERT INTO sessions (hash, account_id, expires_at) VALUES ('${await hash("session-value")}', 7, 4000000000)`,
@@ -49,6 +52,7 @@ async function create(context: TestContext) {
       headers = { ...SCREEN_HEADERS, ...COOKIE },
       bytes = GIF,
       length = String(bytes.length),
+      error,
       waitUntil,
     }: Options = {}) {
       let isRead = false;
@@ -56,6 +60,7 @@ async function create(context: TestContext) {
         {
           pull(controller) {
             isRead = true;
+            if (error) return controller.error(error);
             controller.enqueue(bytes);
             controller.close();
           },
@@ -149,6 +154,8 @@ test("応答を待たずに接続が切れても、発行を終えるまで続�
   assert.equal(kept.length, 1);
   resumed.resolve();
   await kept[0];
+  // 始める実行と、終える実行も、呼んだ側が先に終わっても続ける
+  assert.equal(kept.length, 3);
   const [row] = await exec("SELECT state, run FROM images");
   assert.deepEqual([row.state, row.run], ["published", null]);
   await response;
@@ -225,7 +232,7 @@ test("R2 が失敗したら、理由をログだけに書き、同じ番号で�
   env.UPLOADS = { ...uploads, put: () => Promise.reject(new Error("R2 につながらない")) };
   const failed = await publish();
   assert.deepEqual([failed.status, failed.body], [500, { error: "failed" }]);
-  assert.deepEqual(log(), [["発行できない", "Error: R2 につながらない"]]);
+  assert.deepEqual(log(), [["発行できない", "本文を置く: Error: R2 につながらない"]]);
   assert.equal(images.size, 0);
 
   env.UPLOADS = uploads;
@@ -234,7 +241,7 @@ test("R2 が失敗したら、理由をログだけに書き、同じ番号で�
 
 test("確かめる範囲が 2 つに分かれる GIF も、公開する", async (t) => {
   const { publish, exec, images } = await create(t);
-  await exec("UPDATE settings SET total_bytes_limit = 1000000");
+  await exec("UPDATE settings SET total_bytes_limit = 2000000");
   const checkRange = t.mock.method(
     entrypoints.UploadSteps.prototype,
     "checkRange",
@@ -244,4 +251,261 @@ test("確かめる範囲が 2 つに分かれる GIF も、公開する", async 
   assert.equal(checkRange.mock.callCount(), 2);
   assert.ok([...images.values()].every(({ bytes }) => Buffer.from(bytes).equals(LARGE_GIF)));
   assert.equal(images.size, 1);
+});
+
+type Call = (input: string, self?: object) => Promise<string>;
+
+// 自分を呼ぶ入口の 1 つを、最初の 1 回だけ replace に替える。call は、もとの処理で、self を渡すと、ほかの binding で動く
+function replaceFirst(
+  context: TestContext,
+  name: "start" | "finish",
+  replace: (call: Call, input: string) => Promise<string>,
+) {
+  const prototype = Object(name === "start" ? entrypoints.PublishStart : entrypoints.PublishFinish).prototype;
+  const original = prototype[name];
+  let isFirst = true;
+  context.mock.method(prototype, name, function (this: object, input: string) {
+    const call: Call = (value, self = this) => Reflect.apply(original, self, [value]);
+    if (!isFirst) return call(input);
+    isFirst = false;
+    return replace(call, input);
+  });
+}
+
+const LOST = () => Promise.reject(new Error("応答がない"));
+const FAILED = { status: 500, body: { error: "failed" } };
+
+// もう一度送ると、二重に数えずに公開し、検査前の画像も、実行の番号も残さない
+async function assertPublishedOnce({ publish, exec, uploads, images }: Awaited<ReturnType<typeof create>>) {
+  const { status, body } = await publish();
+  assert.equal(status, 200);
+  assert.deepEqual([...images.keys()], [new URL(body.url).pathname.slice(1)]);
+  assert.equal(uploads.size, 0);
+  assert.deepEqual(await exec("SELECT state, run FROM images"), [{ state: "published", run: null }]);
+  assert.deepEqual(await exec("SELECT image_count FROM usage_daily"), [{ image_count: 1 }]);
+  assert.deepEqual(await exec("SELECT image_count, bytes FROM usage_total"), [{ image_count: 1, bytes: GIF.length }]);
+}
+
+test("本文の途中で接続が切れたら、実行を終え、同じ番号ですぐに送り直せる", async (t) => {
+  const environment = await create(t);
+  const { publish, exec, uploads, log } = environment;
+  const { status, body } = await publish({ error: new Error("切れた") });
+  assert.deepEqual({ status, body }, FAILED);
+  assert.deepEqual(log(), [["発行できない", "本文を置く: Error: 切れた"]]);
+  assert.equal(uploads.size, 0);
+  assert.deepEqual(await exec("SELECT state, run, put_count FROM images"), [
+    { state: "preparing", run: null, put_count: 2 },
+  ]);
+  await assertPublishedOnce(environment);
+});
+
+test("始めた応答だけが失われても、本文を読まずに実行を終え、同じ番号ですぐに送り直せる", async (t) => {
+  // 前に失敗した番号で、画像の行がすでにあるときも同じ
+  for (const hasRow of [false, true]) {
+    const environment = await create(t);
+    const { publish, exec, calls, log } = environment;
+    if (hasRow) await publish({ error: new Error("切れた") });
+    calls.length = 0;
+    replaceFirst(t, "start", async (call, input) => {
+      await call(input);
+      const [row] = await exec("SELECT run FROM images");
+      assert.ok(row.run);
+      return LOST();
+    });
+    assert.deepEqual(await publish(), { ...FAILED, isRead: false });
+    assert.deepEqual(log().at(-1), ["発行できない", "始める: Error: 応答がない"]);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(await exec("SELECT state, run FROM images"), [{ state: "preparing", run: null }]);
+    await assertPublishedOnce(environment);
+    t.mock.restoreAll();
+  }
+});
+
+test("始める前に失敗したら、枚数に数えない", async (t) => {
+  const environment = await create(t);
+  replaceFirst(t, "start", LOST);
+  assert.deepEqual(await environment.publish(), { ...FAILED, isRead: false });
+  assert.deepEqual(await environment.exec("SELECT image_count FROM usage_daily"), []);
+  await assertPublishedOnce(environment);
+});
+
+test("呼ぶ側が諦めた後に、遅れて始まった実行は、5 分たつと引き継げる", async (t) => {
+  const environment = await create(t);
+  const { publish, exec } = environment;
+  let startLate: () => Promise<string> = LOST;
+  replaceFirst(t, "start", (call, input) => {
+    startLate = () => call(input);
+    return LOST();
+  });
+  assert.equal((await publish()).status, 500);
+  await startLate();
+  assert.deepEqual(await publish(), { status: 409, body: { error: "running" }, isRead: false });
+  // 5 分たったことにする
+  await exec("UPDATE images SET run_started_at = run_started_at - 300");
+  await assertPublishedOnce(environment);
+});
+
+test("終える実行が例外になったら、公開せず、同じ番号ですぐに送り直せる", async (t) => {
+  const environment = await create(t);
+  const { publish, exec, images, log } = environment;
+  replaceFirst(t, "finish", LOST);
+  const { status, body } = await publish();
+  assert.deepEqual({ status, body }, FAILED);
+  assert.deepEqual(log(), [["発行できない", "終える: Error: 応答がない"]]);
+  assert.equal(images.size, 0);
+  assert.deepEqual(await exec("SELECT state, run FROM images"), [{ state: "preparing", run: null }]);
+  await assertPublishedOnce(environment);
+});
+
+test("終える実行の応答が失われる間に、別の実行に引き継がれたら、引き継いだ実行を終えない", async (t) => {
+  const { publish, exec } = await create(t);
+  replaceFirst(t, "finish", async () => {
+    await exec("UPDATE images SET run = 'other'");
+    return LOST();
+  });
+  assert.equal((await publish()).status, 500);
+  assert.deepEqual(await exec("SELECT state, run FROM images"), [{ state: "preparing", run: "other" }]);
+});
+
+test("公開が済んで応答だけが失われたら、公開したまま、送り直しに同じ画像の URL を返す", async (t) => {
+  const environment = await create(t);
+  const { publish, exec, images, calls } = environment;
+  replaceFirst(t, "finish", async (call, input) => {
+    await call(input);
+    return LOST();
+  });
+  const { status, body } = await publish();
+  assert.deepEqual({ status, body }, FAILED);
+  assert.deepEqual(await exec("SELECT state, run FROM images"), [{ state: "published", run: null }]);
+  const [key] = images.keys();
+  calls.length = 0;
+  await assertPublishedOnce(environment);
+  assert.deepEqual([[...images.keys()], calls], [[key], []]);
+});
+
+test("自分を呼んだ結果の形が違えば、公開したことにせず、実行を終える", async (t) => {
+  const shape = "自分を呼んだ結果の形が違う";
+  for (const [output, reason] of [
+    ["", shape],
+    ["{}", shape],
+    ['{"done":{}}', shape],
+    ['{"done":{"refused":"other"}}', shape],
+    ['{"done":{"accepted":{"prepared":"../a"}}}', shape],
+    ['{"failed":"理由"}', "理由"],
+  ] as const) {
+    for (const name of ["start", "finish"] as const) {
+      // 終えたときの値は、中身を読まない
+      if (name === "finish" && output.includes("prepared")) continue;
+      const environment = await create(t);
+      const { publish, exec, images, log } = environment;
+      replaceFirst(t, name, async (call, input) => {
+        if (name === "start") await call(input);
+        return output;
+      });
+      const { status, body } = await publish();
+      assert.deepEqual({ status, body }, FAILED, `${name} ${output}`);
+      const label = name === "start" ? "始める" : "終える";
+      assert.deepEqual(log(), [["発行できない", `${label}: ${reason}`]], `${name} ${output}`);
+      assert.equal(images.size, 0);
+      assert.deepEqual(await exec("SELECT run FROM images"), [{ run: null }], `${name} ${output}`);
+      await assertPublishedOnce(environment);
+      t.mock.restoreAll();
+    }
+  }
+});
+
+test("渡された値の形が違えば、D1 も bucket も使わずに失敗を返す", async () => {
+  const context = { waitUntil() {}, exports: { UploadSteps: {} } };
+  const env = createEnv(BROKEN_DATABASE);
+  const failed = JSON.stringify({ failed: "自分を呼んだ値の形が違う" });
+  for (const input of ["", "{}", '{"request":{}}']) {
+    assert.equal(await Reflect.construct(entrypoints.PublishStart, [context, env]).start(input), failed);
+    assert.equal(await Reflect.construct(entrypoints.PublishFinish, [context, env]).finish(input), failed);
+  }
+});
+
+// D1 か bucket を使う stop 番目の処理の前で、進むのを待たせる
+function pause(env: ReturnType<typeof createEnv>, stop: number) {
+  const [reached, resumed] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let count = 0;
+  const wrap = <T extends object>(target: T, names: string[]): T =>
+    new Proxy(target, {
+      get(_, name) {
+        const value: unknown = Reflect.get(target, name);
+        if (typeof value !== "function" || !names.includes(String(name))) return value;
+        return async (...input: unknown[]) => {
+          if (++count === stop) {
+            reached.resolve();
+            await resumed.promise;
+          }
+          return Reflect.apply(value, target, input);
+        };
+      },
+    });
+  const names = ["put", "get", "head", "delete"];
+  return {
+    reached: reached.promise,
+    resume: () => resumed.resolve(),
+    env: {
+      ...env,
+      DATABASE: wrap(env.DATABASE, ["batch"]),
+      UPLOADS: wrap(env.UPLOADS, names),
+      IMAGES: wrap(env.IMAGES, names),
+    },
+  };
+}
+
+test("終える実行が、どこで止まってから遅れて動いても、同じ番号の画像を 1 枚だけ公開する", async (t) => {
+  // 確かめる範囲を読む、続けてよいかを聞く、写すために読む、写す、消してよいかを聞く、消す、公開中にする
+  const steps = 7;
+  // 遅れた実行が動き出す時期。送り直す前、送り直した本文を置いた後、送り直した分を公開した後
+  for (const timing of ["before", "during", "after"] as const) {
+    for (let stop = 1; stop <= steps; stop++) {
+      const label = `${timing} ${stop}`;
+      const environment = await create(t);
+      const { env, exec, publish, uploads, images } = environment;
+      const paused = pause(env, stop);
+      let late: Promise<string> | undefined;
+      replaceFirst(t, "finish", async (call, input) => {
+        const context = { waitUntil() {}, exports: {} };
+        const UploadSteps = Reflect.construct(entrypoints.UploadSteps, [context, paused.env]);
+        Object.assign(context.exports, { UploadSteps });
+        late = call(input, { ctx: context, env: paused.env });
+        const isReached = await Promise.race([paused.reached.then(() => true), late.then(() => false)]);
+        assert.ok(isReached, label);
+        return LOST();
+      });
+      const first = await publish();
+      assert.deepEqual([first.status, first.body], [500, { error: "failed" }], label);
+      const resume = async () => {
+        paused.resume();
+        const answer = JSON.parse((await late)!);
+        assert.ok("refused" in answer.done || timing === "after", `${label} ${JSON.stringify(answer)}`);
+      };
+      if (timing === "before") {
+        await resume();
+        assert.deepEqual(await exec("SELECT state, run FROM images"), [{ state: "preparing", run: null }], label);
+      }
+      if (timing === "during") {
+        const { UPLOADS: bucket } = env;
+        env.UPLOADS = {
+          ...bucket,
+          async put(...input) {
+            const stored = await bucket.put(...input);
+            await resume();
+            return stored;
+          },
+        };
+      }
+      const second = await publish();
+      env.UPLOADS = environment.env.UPLOADS;
+      if (timing === "after") await resume();
+      // 消してよいと答えた直後に送り直すと、遅れた側が、送り直した本文を消す。この場合だけ、もう一度送る
+      const isDeleted = timing === "during" && stop === 6;
+      assert.equal(second.status, isDeleted ? 500 : 200, label);
+      assert.deepEqual([images.size, uploads.size], [1, 0], label);
+      await assertPublishedOnce(environment);
+      t.mock.restoreAll();
+    }
+  }
 });

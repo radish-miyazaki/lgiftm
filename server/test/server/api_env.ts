@@ -5,7 +5,7 @@ import type { Limiter } from "../../build/dev/javascript/server/server/platform/
 import type { Bucket } from "../../build/dev/javascript/server/server/platform/r2.ts";
 
 // Node には cloudflare:workers がない
-const ENTRYPOINT = "export class WorkerEntrypoint { constructor(ctx, env) { this.env = env; } }";
+const ENTRYPOINT = "export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
 registerHooks({
   resolve: (specifier, context, next) =>
     specifier === "cloudflare:workers"
@@ -42,12 +42,19 @@ export const createEnv = (database: Database) => ({
   STOPPED: UNUSED_BUCKET,
 });
 
-// waitUntil は、応答を返した後も続ける処理を受け取る
+// waitUntil は、呼んだ側が終わった後も続ける処理を受け取る
 export function send(
   request: Request,
   env: ReturnType<typeof createEnv>,
   waitUntil: (promise: Promise<unknown>) => void = () => {},
 ): Promise<Response> {
-  const steps = Reflect.construct(entrypoints.UploadSteps, [{}, env]);
-  return entrypoints.default.fetch(request, env, { exports: { UploadSteps: steps }, waitUntil });
+  const context = { waitUntil, exports: {} };
+  const { PublishStart, PublishFinish, UploadSteps } = entrypoints;
+  const exports = {
+    PublishStart: Reflect.construct(PublishStart, [context, env]),
+    PublishFinish: Reflect.construct(PublishFinish, [context, env]),
+    UploadSteps: Reflect.construct(UploadSteps, [context, env]),
+  };
+  Object.assign(context.exports, exports);
+  return entrypoints.default.fetch(request, env, { exports, waitUntil });
 }
