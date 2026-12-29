@@ -17,6 +17,8 @@ import lustre/effect.{type Effect}
 pub type Account {
   /// ログインしているかを、サーバーに確かめている
   Checking
+  /// ログインの途中で GitHub から戻ったので、確かめ直している
+  Rechecking
   /// 確かめられなかった
   Unchecked
   LoggedOut
