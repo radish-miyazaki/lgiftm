@@ -8,18 +8,21 @@ import { test } from "node:test";
 import { checkBuild, type Worker } from "./build.ts";
 import { createCloudflare, type Run } from "./cf.ts";
 import { chooseTarget, createConfirm } from "./confirm.ts";
-import { deploy, deployAll, type Options, type Share } from "./deploy.ts";
+import { deploy, deployAll, type Options, type Settings, type Share } from "./deploy.ts";
 
 const OLD = "11111111-1111-4111-8111-111111111111";
 const NEW = "33333333-3333-4333-8333-333333333333";
 const COMMIT = "a".repeat(40);
+const CLOSED: Settings = { workersDev: false, previews: false, logs: { enabled: true } };
 const wait = async () => {};
 
 // デプロイの状態を持つ偽の Cloudflare で実行する。fails には、失敗させる操作の番号（1 から）を渡す
 async function run(
-  { place = [], confirm = [], upload = true, applied = false, migration = "" } = {} as {
+  { place = [], confirm = [], settings = [], state = CLOSED, upload = true, applied = false, migration = "" } = {} as {
     place?: number[];
     confirm?: number[];
+    settings?: number[];
+    state?: Settings;
     upload?: boolean;
     // 失敗したデプロイの命令も、反映される
     applied?: boolean;
@@ -32,12 +35,18 @@ async function run(
   const logs: string[] = [];
   let placed = 0;
   let confirmed = 0;
+  let checked = 0;
   let pending = migration === "適用済み" ? [] : ["0001_a.sql"];
   const outcome = await deploy({
     commit: COMMIT,
     database: migration ? "database" : undefined,
     cloudflare: {
       current: async () => OLD,
+      async settings() {
+        calls.push("settings");
+        if (settings.includes(++checked)) throw new Error("設定の失敗");
+        return state;
+      },
       async bookmark(database) {
         calls.push(`bookmark ${database}`);
         return "0-1";
@@ -76,18 +85,21 @@ const RESTORE = ["old@100", "public old"];
 test("0% で確かめてから 100% にする", async () => {
   const { outcome, calls, full } = await run();
   assert.equal(outcome, "deployed");
-  assert.deepEqual(calls, ["upload", "old@100 new@0", "direct new", "new@100", "public new"]);
+  assert.deepEqual(calls, [
+    ...["settings", "upload", "old@100 new@0", "direct new"],
+    ...["new@100", "settings", "public new"],
+  ]);
   assert.equal(full, NEW);
 });
 
 test("D1 の復元地点を記録し、migration を適用してからアップロードする", async () => {
   const { outcome, calls, logs } = await run({ migration: "成功" });
   assert.equal(outcome, "deployed");
-  assert.deepEqual(calls.slice(0, 3), ["bookmark database", "migrate database", "upload"]);
-  assert.deepEqual(logs.slice(2, 4), ["D1 の復元地点: 0-1", "適用する migration: 0001_a.sql"]);
+  assert.deepEqual(calls.slice(0, 4), ["settings", "bookmark database", "migrate database", "upload"]);
+  assert.deepEqual(logs.slice(3, 5), ["D1 の復元地点: 0-1", "適用する migration: 0001_a.sql"]);
 
   const applied = await run({ migration: "適用済み" });
-  assert.deepEqual(applied.calls.slice(0, 2), ["bookmark database", "upload"]);
+  assert.deepEqual(applied.calls.slice(0, 3), ["settings", "bookmark database", "upload"]);
 });
 
 test("migration を適用できなければ、アップロードしない", async () => {
@@ -97,7 +109,7 @@ test("migration を適用できなければ、アップロードしない", asyn
   ] as const) {
     const { outcome, calls, full } = await run({ migration });
     assert.match(outcome, expected);
-    assert.deepEqual(calls, ["bookmark database", "migrate database"]);
+    assert.deepEqual(calls, ["settings", "bookmark database", "migrate database"]);
     assert.equal(full, OLD);
   }
 });
@@ -105,14 +117,14 @@ test("migration を適用できなければ、アップロードしない", asyn
 test("アップロードに失敗したら、デプロイを変えずに失敗にする", async () => {
   const { outcome, calls, full } = await run({ upload: false });
   assert.match(outcome, /アップロードの失敗/);
-  assert.deepEqual(calls, ["upload"]);
+  assert.deepEqual(calls, ["settings", "upload"]);
   assert.equal(full, OLD);
 });
 
 test("0% で確かめられなければ、100% にせずに戻す", async () => {
   const { outcome, calls, full } = await run({ confirm: [1] });
   assert.equal(outcome, "restored");
-  assert.deepEqual(calls.slice(3), RESTORE);
+  assert.deepEqual(calls.slice(4), RESTORE);
   assert.ok(!calls.includes("new@100"));
   assert.equal(full, OLD);
 });
@@ -122,6 +134,33 @@ test("100% で確かめられなければ戻す", async () => {
   assert.equal(outcome, "restored");
   assert.deepEqual(calls.slice(-3), ["public new", ...RESTORE]);
   assert.equal(full, OLD);
+});
+
+test("設定を確かめられなければ、migration の前なら何も変えず、100% の後なら戻す", async () => {
+  const first = await run({ settings: [1], migration: "成功" });
+  assert.match(first.outcome, /設定の失敗/);
+  assert.deepEqual(first.calls, ["settings"]);
+  assert.equal(first.full, OLD);
+
+  const second = await run({ settings: [2] });
+  assert.equal(second.outcome, "restored");
+  assert.deepEqual(second.calls.slice(-3), ["settings", ...RESTORE]);
+  assert.equal(second.full, OLD);
+});
+
+test("workers.dev か Preview URLs が、有効か、分からなければ失敗にする", async () => {
+  for (const [state, expected] of [
+    [{ ...CLOSED, workersDev: true }, "workers.dev が有効になっている"],
+    [{ ...CLOSED, previews: true }, "Preview URLs が有効になっている"],
+    [{ ...CLOSED, workersDev: undefined }, "cf の応答に、workers.dev の設定がない"],
+    [{ ...CLOSED, previews: undefined }, "cf の応答に、Preview URLs の設定がない"],
+  ] as const) {
+    const { outcome, calls } = await run({ state });
+    assert.equal(outcome, `Error: ${expected}`);
+    assert.deepEqual(calls, ["settings"]);
+  }
+  const { logs } = await run();
+  assert.equal(logs.filter((line) => line === '設定を確かめた。ログの設定: {"enabled":true}').length, 2);
 });
 
 test("失敗と表示されたデプロイが反映されていても戻す", async () => {
@@ -143,10 +182,14 @@ test("戻す操作か、その確認に失敗したら、戻せなかったこ�
 
 function fake(result: Partial<Awaited<ReturnType<Run>>>) {
   const calls: string[][] = [];
-  const cloudflare = createCloudflare("worker", async (args) => {
-    calls.push(args);
-    return { code: 0, stdout: "", stderr: "", uploaded: "", ...result };
-  });
+  const cloudflare = createCloudflare(
+    "worker",
+    async (args) => {
+      calls.push(args);
+      return { code: 0, stdout: "", stderr: "", uploaded: "", ...result };
+    },
+    wait,
+  );
   return { calls, cloudflare };
 }
 
@@ -175,6 +218,81 @@ test("アップロードしたバージョンの ID を、cf が書いたファ�
   assert.deepEqual(calls, [["workers", "versions", "create", "--prebuilt", "--worker", "worker", "--tag", COMMIT]]);
   for (const uploaded of ["", "{", entry(null), entry("33333333"), entry(`${NEW}x`)]) {
     await assert.rejects(fake({ uploaded }).cloudflare.upload(COMMIT), /ID がない/);
+  }
+});
+
+test("Worker の設定から、開ける URL とログの設定だけを読み取る", async () => {
+  const read = (value: unknown) => fake({ stdout: JSON.stringify(value) }).cloudflare.settings();
+  const { calls, cloudflare } = fake({
+    stdout: JSON.stringify({
+      name: "secret",
+      subdomain: { enabled: true, previews_enabled: false },
+      observability: {
+        ...{ enabled: true, head_sampling_rate: 1, redact_query_string: true, other: "secret" },
+        logs: { enabled: false, invocation_logs: "secret", persist: true, destinations: ["secret"] },
+        traces: { enabled: false, invocation_logs: false, destinations: [], first: 1, second: { a: "secret" } },
+        issues: { enabled: true, name: "secret" },
+      },
+    }),
+  });
+  assert.deepEqual(await cloudflare.settings(), {
+    workersDev: true,
+    previews: false,
+    logs: {
+      ...{ enabled: true, head_sampling_rate: 1, unknown: ["redact_query_string", "other"] },
+      // 真偽値でない invocation_logs も、値は出さない
+      logs: { enabled: false, persist: true, destinations: 1, unknown: ["invocation_logs"] },
+      traces: { enabled: false, invocation_logs: false, destinations: 0, unknown: ["first", "second"] },
+      issues: { enabled: true, unknown: ["name"] },
+    },
+  });
+  assert.deepEqual(calls, [["workers", "get", "--worker", "worker"]]);
+
+  const NONE = { workersDev: undefined, previews: undefined, logs: { logs: {}, traces: {}, issues: {} } };
+  assert.deepEqual(await read({ subdomain: { previews_enabled: false } }), { ...NONE, previews: false });
+  assert.deepEqual(await read({ subdomain: { enabled: "false" }, observability: null }), NONE);
+
+  // 応答の形が変わっても、値と、項目の名前ではないものは出さない
+  const odd = { destinations: null, logs: { enabled: true }, list: ["secret"] };
+  assert.deepEqual((await read({ subdomain: {}, observability: { logs: odd } })).logs["logs"], {
+    unknown: ["destinations", "logs", "list"],
+  });
+  const names = [
+    "https://worker.secret.workers.dev",
+    "0123456789abcdef0123456789abcdef",
+    "##[add-mask]x",
+    "a\nb",
+    "a\n",
+    "a".repeat(41),
+    "",
+  ];
+  const { logs } = await read({
+    subdomain: {},
+    observability: Object.fromEntries([...names, "a".repeat(40)].map((name) => [name, true])),
+  });
+  assert.deepEqual(logs, { ...NONE.logs, unknown: ["a".repeat(40)], unnamed: names.length });
+});
+
+test("Worker の設定を読めなければ、3 回まで試す", async () => {
+  const ok = { code: 0, stdout: '{"subdomain":{}}', stderr: "", uploaded: "" };
+  const failed = { ...ok, code: 1, stderr: JSON.stringify({ error: { status: 503 } }) };
+  for (const [results, expected] of [
+    [[failed, { ...ok, stdout: '{"ok":false}' }, ok], "成功"],
+    [[failed, failed, failed, ok], "設定の取得に失敗した（503）"],
+    [[failed, failed, { ...ok, stdout: "" }, ok], "cf の応答に、設定がない"],
+  ] as const) {
+    const waits: number[] = [];
+    const rest = [...results];
+    const { settings } = createCloudflare(
+      "worker",
+      async () => rest.shift()!,
+      async (milliseconds) => waits.push(milliseconds),
+    );
+    const outcome = await settings().then(
+      () => "成功",
+      (error: Error) => error.message,
+    );
+    assert.deepEqual([outcome, waits], [expected, [2_000, 2_000]]);
   }
 });
 
@@ -349,6 +467,7 @@ async function runAll(results: Result[], latest: boolean[] = [true]) {
         uploads.push(index);
         return NEW;
       },
+      settings: async () => CLOSED,
       place: async () => {},
     },
     confirm: async ({ id }) => assert.ok(result !== "確認の失敗" || id === OLD),
@@ -470,13 +589,30 @@ test("必須の項目がない binding と、一覧にない種類の binding �
   const DB = { type: "d1", id: OLD };
   assert.equal(await check({ VERSION, DB, IMAGES }), OLD);
   assert.equal(await check({ VERSION, IMAGES }), undefined);
-  // 画像の Worker は、D1 を使わない
-  await assert.rejects(check({ VERSION, IMAGES, DB }, "lgiftm-img"), /使ってよい種類の binding ではない: DB/);
+  const SECRET = { type: "secret" };
+  const TEXT = { type: "text", value: "a" };
+  const LIMIT = { type: "rate-limit", namespace: "1", simple: { limit: 1, period: 10 } };
+  assert.equal(await check({ IMAGES, SECRET, TEXT, LIMIT }), undefined);
+  // どれも、画像の Worker では断る
+  for (const [name, binding] of Object.entries({ DB, SECRET, TEXT, LIMIT })) {
+    const env = { VERSION, IMAGES, [name]: binding };
+    await assert.rejects(check(env, "lgiftm-img"), new RegExp(`使ってよい種類の binding ではない: ${name}`));
+  }
   await assert.rejects(check({ IMAGES, DB, OTHER: { type: "d1", id: NEW } }), /2 つ以上ある/);
 
   await assert.rejects(check({ IMAGES, DB: { type: "d1", name: "database" } }), /id がない: DB/);
   await assert.rejects(check({ IMAGES, DB: { type: "d1", id: "" } }), /id がない: DB/);
   await assert.rejects(check({ VERSION, IMAGES: { type: "r2" } }), /name がない: IMAGES/);
+  for (const text of [{ type: "text" }, { type: "text", value: "" }]) {
+    await assert.rejects(check({ IMAGES, TEXT: text }), /value がない: TEXT/);
+  }
+  assert.equal(await check({ IMAGES, LIMIT: { ...LIMIT, namespace: "1001" } }), undefined);
+  for (const namespace of ["", " ", "0", "01", "-1", "1.5", "1a", "a1", "abc", 1, undefined]) {
+    await assert.rejects(check({ IMAGES, LIMIT: { ...LIMIT, namespace } }), /1 以上の整数ではない: LIMIT/);
+  }
+  for (const scope of ["global", "colo", ""]) {
+    await assert.rejects(check({ IMAGES, LIMIT: { ...LIMIT, scope } }), /scope は使わない: LIMIT/);
+  }
   await assert.rejects(check({ IMAGES, CACHE: { type: "kv", id: OLD } }), /使ってよい種類の binding ではない: CACHE/);
   await assert.rejects(check({ IMAGES, VERSION: null }), /使ってよい種類の binding ではない: VERSION/);
   for (const env of ["VERSION", undefined]) await assert.rejects(check(env), /binding を読み取れない/);

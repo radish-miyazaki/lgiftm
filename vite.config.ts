@@ -36,6 +36,7 @@ const imageWorker: PluginConfig["auxiliaryWorkers"] = [
       compatibilityDate: entryWorkerConfig.compatibilityDate,
       workersDev: false,
       previewUrls: false,
+      observability: entryWorkerConfig.observability,
       env: { VERSION: { type: "version-metadata" }, IMAGES: { type: "r2", name: "lgiftm-images-staging" } },
     }),
   },
