@@ -570,9 +570,10 @@ test("必須の項目がない binding と、一覧にない種類の binding �
   assert.equal(await check({ VERSION, IMAGES }), undefined);
   const SECRET = { type: "secret" };
   const TEXT = { type: "text", value: "a" };
-  assert.equal(await check({ IMAGES, SECRET, TEXT }), undefined);
+  const LIMIT = { type: "rate-limit", namespace: "1", simple: { limit: 1, period: 10 } };
+  assert.equal(await check({ IMAGES, SECRET, TEXT, LIMIT }), undefined);
   // どれも、画像の Worker では断る
-  for (const [name, binding] of Object.entries({ DB, SECRET, TEXT })) {
+  for (const [name, binding] of Object.entries({ DB, SECRET, TEXT, LIMIT })) {
     const env = { VERSION, IMAGES, [name]: binding };
     await assert.rejects(check(env, "lgiftm-img"), new RegExp(`使ってよい種類の binding ではない: ${name}`));
   }
@@ -583,6 +584,13 @@ test("必須の項目がない binding と、一覧にない種類の binding �
   await assert.rejects(check({ VERSION, IMAGES: { type: "r2" } }), /name がない: IMAGES/);
   for (const text of [{ type: "text" }, { type: "text", value: "" }]) {
     await assert.rejects(check({ IMAGES, TEXT: text }), /value がない: TEXT/);
+  }
+  assert.equal(await check({ IMAGES, LIMIT: { ...LIMIT, namespace: "1001" } }), undefined);
+  for (const namespace of ["", " ", "0", "01", "-1", "1.5", "1a", "a1", "abc", 1, undefined]) {
+    await assert.rejects(check({ IMAGES, LIMIT: { ...LIMIT, namespace } }), /1 以上の整数ではない: LIMIT/);
+  }
+  for (const scope of ["global", "colo", ""]) {
+    await assert.rejects(check({ IMAGES, LIMIT: { ...LIMIT, scope } }), /scope は使わない: LIMIT/);
   }
   await assert.rejects(check({ IMAGES, CACHE: { type: "kv", id: OLD } }), /使ってよい種類の binding ではない: CACHE/);
   await assert.rejects(check({ IMAGES, VERSION: null }), /使ってよい種類の binding ではない: VERSION/);
