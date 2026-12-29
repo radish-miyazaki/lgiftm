@@ -1,8 +1,14 @@
-import server/publication
+import core/image_id.{type ImageId}
+import server/image/publication
+
+fn id() -> ImageId {
+  let assert Ok(id) = image_id.parse("abcdefghijklmnopqrstuvwxyz")
+  id
+}
 
 fn resume(state: String) {
   publication.resume(
-    id: "a",
+    id: id(),
     state:,
     is_same_size: True,
     is_allowed: True,
@@ -11,15 +17,15 @@ fn resume(state: String) {
 }
 
 pub fn resume_test() {
-  assert resume("preparing") == Ok(publication.Prepared(id: "a"))
-  assert resume("published") == Ok(publication.AlreadyPublished(id: "a"))
-  assert resume("stopped") == Ok(publication.AlreadyPublished(id: "a"))
+  assert resume("preparing") == Ok(publication.Prepared(id: id()))
+  assert resume("published") == Ok(publication.AlreadyPublished(id: id()))
+  assert resume("stopped") == Ok(publication.AlreadyPublished(id: id()))
   assert resume("deleting") == Error(publication.KeyUsed)
 }
 
 pub fn resume_with_another_size_test() {
   assert publication.resume(
-      id: "a",
+      id: id(),
       state: "published",
       is_same_size: False,
       is_allowed: True,
@@ -32,7 +38,7 @@ pub fn resume_with_another_size_test() {
 pub fn resume_when_not_allowed_or_stopped_test() {
   let resume = fn(state, is_allowed, is_stopped) {
     publication.resume(
-      id: "a",
+      id: id(),
       state:,
       is_same_size: True,
       is_allowed:,
@@ -42,7 +48,7 @@ pub fn resume_when_not_allowed_or_stopped_test() {
   assert resume("preparing", False, True) == Error(publication.NotAllowed)
   assert resume("preparing", True, True) == Error(publication.Stopped)
   assert resume("published", False, True)
-    == Ok(publication.AlreadyPublished(id: "a"))
+    == Ok(publication.AlreadyPublished(id: id()))
 }
 
 pub fn refuse_test() {

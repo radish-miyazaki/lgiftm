@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Result, Result$Error$0, Result$isOk, Result$Ok$0 } from "../../build/dev/javascript/server/gleam.mjs";
-import type { Database } from "../../build/dev/javascript/server/server/database.ts";
+import type { Database } from "../../build/dev/javascript/server/server/platform/d1.ts";
+import { backend, migrate } from "./backend.ts";
 import {
   endRun,
   finishDeleting,
@@ -12,8 +13,9 @@ import {
   reserve,
   startDeleting,
   startRun,
-} from "../../build/dev/javascript/server/server/image_records.ts";
-import { backend, migrate } from "./backend.ts";
+  toName,
+  toRowId,
+} from "./image_records.ts";
 
 // 本物の D1 も渡せることを、型で確かめる
 export const accept = (database: D1Database): Database => database;
@@ -47,7 +49,7 @@ async function create() {
       await values("SELECT day, image_count FROM usage_daily ORDER BY day"),
       (await values("SELECT image_count, bytes FROM usage_total"))[0],
     ],
-    state: async (id: string) => (await values(`SELECT state FROM images WHERE id = '${id}'`))[0]?.[0],
+    state: async (id: string) => (await values(`SELECT state FROM images WHERE id = '${toRowId(id)}'`))[0]?.[0],
   };
 }
 
@@ -55,16 +57,19 @@ async function create() {
 function show<T, E>(result: Result<T, E>) {
   const value: unknown = Result$isOk(result) ? Result$Ok$0(result) : Result$Error$0(result);
   if (typeof value !== "object" || value === null) return "Ok";
-  return [value.constructor.name, ...Object.values(value)].join(" ");
+  // 画像の ID は、文字列を 1 つ持つ値
+  const names = Object.values(value).map((id: object) => toName(Object.values(id).join("")));
+  return [value.constructor.name, ...names].join(" ");
 }
 
 const GIF = { width: 480, height: 270, frameCount: 12 };
 
 test("枠を取ると、その日の枚数と合計が増える", async () => {
-  const { reserve, state, usage } = await create();
+  const { reserve, state, usage, all } = await create();
   assert.equal(show(await reserve("a")), "Prepared a");
   assert.equal(await state("a"), "preparing");
   assert.deepEqual(await usage(), [[["2026-01-31", 1]], [1, 10]]);
+  assert.equal((await all("SELECT state_changed_at FROM images"))[0]?.["state_changed_at"], NOW);
 });
 
 test("同じ番号を送り直しても、枠は 1 つしか使わない", async () => {
@@ -207,7 +212,7 @@ test("公開にすると、確かめた大きさと日時が残る", async () =>
   assert.deepEqual(
     { ...row },
     {
-      ...{ id: "a", account_id: ACCOUNT, request_key: "a", phrase: "lgtm", bytes: 10 },
+      ...{ id: toRowId("a"), account_id: ACCOUNT, request_key: "a", phrase: "lgtm", bytes: 10 },
       ...{ width: 480, height: 270, frame_count: 12, state: "published" },
       ...{ state_changed_at: NOW + 5, published_at: NOW + 5, put_count: 2, run: null, run_started_at: NOW },
     },
@@ -234,6 +239,21 @@ test("発行の途中で状況が変わったら、公開にしない", async ()
     assert.equal(await publish(database, { id: "a", runId: "r", ...GIF, now: NOW }), false, sql);
     assert.equal(await state("a"), before, sql);
   }
+});
+
+test("自動で止めた発行が、決めた日時に再開していれば、公開にする", async () => {
+  const { database, reserve, exec } = await create();
+  await reserve("a");
+  await startRun(database, { id: "a", runId: "r", now: NOW });
+  await exec(`UPDATE settings SET stopped_until = ${NOW}`);
+  assert.equal(await publish(database, { id: "a", runId: "r", ...GIF, now: NOW }), true);
+});
+
+test("設定がなければ、同じ番号の画像があっても断る", async () => {
+  const { reserve, exec } = await create();
+  await reserve("a");
+  await exec("DELETE FROM settings");
+  assert.equal(show(await reserve("b", { requestKey: "a" })), "NotConfigured");
 });
 
 test("GIF の形が違って断った番号は、もう使えない", async () => {
@@ -289,6 +309,13 @@ test("合計がずれていても、行を消せる", async () => {
   assert.deepEqual((await usage())[1], [0, 0]);
 });
 
+test("行の ID の形が違えば、失敗を返す", async () => {
+  const { reserve, exec } = await create();
+  await reserve("a");
+  await exec("UPDATE images SET id = 'a'");
+  await assert.rejects(reserve("b", { requestKey: "a" }), /D1 の行の形が違う/);
+});
+
 test("途中の文が失敗したら、枠も枚数も元のまま", async () => {
   const { reserve, exec, state, usage } = await create();
   await exec(
@@ -298,4 +325,24 @@ test("途中の文が失敗したら、枠も枚数も元のまま", async () =>
   await assert.rejects(reserve("a"));
   assert.equal(await state("a"), undefined);
   assert.deepEqual(await usage(), [[], [0, 0]]);
+});
+
+test("データベースが失敗したら、どの関数も失敗を返す", async () => {
+  const broken: Database = {
+    prepare: () => ({ bind: () => broken.prepare("") }),
+    batch: async () => {
+      throw new Error("つながらない");
+    },
+  };
+  const run = { id: "a", runId: "r", now: NOW };
+  const calls = [
+    reserve(broken, { id: "a", accountId: ACCOUNT, requestKey: "k", phrase: "lgtm", bytes: 10, now: NOW }),
+    startRun(broken, run),
+    endRun(broken, run),
+    publish(broken, { ...run, ...GIF }),
+    reject(broken, run),
+    startDeleting(broken, { id: "a", accountId: ACCOUNT, now: NOW }),
+    finishDeleting(broken, run),
+  ];
+  for (const call of calls) await assert.rejects(call, /つながらない/);
 });
