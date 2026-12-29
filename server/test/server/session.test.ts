@@ -3,13 +3,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { inspect } from "node:util";
 import type { Database } from "../../build/dev/javascript/server/server/database.ts";
-import {
-  finishLogin,
-  findAccount,
-  isFromScreen,
-  logOut,
-  startLogin,
-} from "../../build/dev/javascript/server/server/session.ts";
+import { finishLogin, findAccount, isFromScreen, logOut, startLogin } from "./session.ts";
 import { backend, migrate } from "./backend.ts";
 import { FakeGitHub } from "./fake_github.ts";
 

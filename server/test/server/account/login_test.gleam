@@ -1,4 +1,4 @@
-import server/login.{
+import server/account/login.{
   Callback, Cancelled, Failed, NotInvited, NotStarted, Refused,
 }
 

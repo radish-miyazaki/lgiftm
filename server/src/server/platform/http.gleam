@@ -3,6 +3,7 @@
 import gleam/int
 import gleam/json.{type Json}
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import server/platform/promise.{type Promise}
@@ -14,13 +15,21 @@ pub type Request
 @external(javascript, "./http.ts", "query")
 pub fn query(request: Request, name: String) -> String
 
-/// ないヘッダーは、空の文字列にする
-@external(javascript, "./http.ts", "header")
-pub fn header(request: Request, name: String) -> String
+/// ないヘッダーと、値が空のヘッダーは、None にする
+pub fn header(request: Request, name: String) -> Option(String) {
+  case read_header(request, name) {
+    "" -> None
+    value -> Some(value)
+  }
+}
+
+@external(javascript, "./http.ts", "readHeader")
+@internal
+pub fn read_header(request: Request, name: String) -> String
 
 /// ない Cookie は、空の文字列にする
 pub fn cookie(request: Request, name: String) -> String {
-  header(request, "cookie")
+  read_header(request, "cookie")
   |> string.split(on: "; ")
   |> list.filter_map(string.split_once(_, on: "="))
   |> list.key_find(name)

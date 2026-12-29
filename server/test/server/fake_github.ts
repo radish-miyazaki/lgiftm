@@ -1,7 +1,7 @@
 // GitHub の代わりに、code の発行、token との交換、ID の読み取りをする。
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import type { Fetch, OAuthApp } from "../../build/dev/javascript/server/server/github.ts";
+import type { Fetch, OAuthApp } from "./session.ts";
 
 type Grant = { accountId: number; challenge: string };
 

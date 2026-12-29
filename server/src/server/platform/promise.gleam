@@ -1,4 +1,4 @@
-//// あとで決まる値。D1 と HTTP の失敗は、TypeScript が値に直すので、Result で表す。ほかの例外は、そのまま呼ぶ側に伝わる
+//// あとで決まる値。D1 と HTTP の失敗は、TypeScript が値に直すので、Result で表す。ほかの例外は、rescue で受けるまで、呼ぶ側に伝わる
 
 import gleam/result
 
@@ -23,6 +23,10 @@ pub fn map_error(
 ) -> Promise(Result(a, f)) {
   map(promise, result.map_error(_, convert))
 }
+
+/// 途中の例外を、値に直す
+@external(javascript, "./promise.ts", "rescue")
+pub fn rescue(promise: Promise(a), with convert: fn(String) -> a) -> Promise(a)
 
 /// 成功したら next に進み、失敗したらそこで終える
 pub fn try(

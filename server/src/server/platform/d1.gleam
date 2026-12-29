@@ -24,6 +24,14 @@ pub type BatchError {
   UnexpectedRows
 }
 
+/// ログに書く文
+pub fn describe(error: BatchError) -> String {
+  case error {
+    BatchFailed(reason:) -> reason
+    UnexpectedRows -> "D1 の行の形が違う"
+  }
+}
+
 /// 全部の文を 1 つの取引として実行し、1 つでも失敗したら、全部を取り消す。
 /// decoder には、文ごとの行の一覧を、文の順に並べたものを渡す。UnexpectedRows のときは、取り消さない。
 /// 文が 1 つもないと、D1 は失敗する。テストの SQLite は成功するので、手元では見つからない
