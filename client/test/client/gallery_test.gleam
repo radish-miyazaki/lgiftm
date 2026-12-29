@@ -95,7 +95,7 @@ pub fn pages_are_added_in_order_test() {
       copy: NotCopied,
     )
   assert shows(gallery, more)
-  assert shows(gallery, "Ship it!")
+  assert !shows(gallery, "Ship it!")
   assert shows(gallery, "2026/12/29 9:05")
 
   let gallery = send(gallery, [UserClickedMore])
@@ -303,7 +303,7 @@ pub fn picture_is_requested_only_when_shown_test() {
     |> query.and(query.text("画像を表示"))
   assert has(gallery, link) == has_link
   assert shows(gallery, "停止中") == is_stopped
-  assert shows(gallery, "Ship it!")
+  assert !shows(gallery, "Ship it!")
   assert shows(gallery, "2026/12/29 9:05")
 }
 

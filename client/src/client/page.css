@@ -45,8 +45,7 @@ footer.bar {
 
 .name,
 .time,
-.detail,
-.meta {
+.detail {
   color: var(--muted);
   font-size: 0.875rem;
 }
@@ -401,7 +400,7 @@ li {
   color: var(--text);
 }
 
-.meta {
+.date {
   font-variant-numeric: tabular-nums;
 }
 
