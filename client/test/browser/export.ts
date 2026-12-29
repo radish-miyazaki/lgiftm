@@ -95,6 +95,25 @@ const waitForTime = (page: Page, time: string) =>
     `${time} / 0.55`,
   );
 
+// ブラウザごとに許可の要り方が違うので、クリップボードに書く所だけを偽物にする。
+// 返す関数で、コピーした文を順に受け取る。ボタンを押した処理の中でなければ、本物と同じように断る
+async function replaceClipboard(page: Page, isAllowed = true): Promise<() => Promise<string[]>> {
+  await page.evaluate((isAllowed) => {
+    const copied: string[] = [];
+    Object.assign(window, { copied });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        async writeText(text: string) {
+          if (!isAllowed || !navigator.userActivation.isActive) throw new DOMException("", "NotAllowedError");
+          copied.push(text);
+        },
+      },
+    });
+  }, isAllowed);
+  return () => page.evaluate(() => Object(window).copied);
+}
+
 // 縦と横に、スクロールできる長さ
 const measureOverflow = (page: Page) =>
   page.evaluate(() => [
@@ -141,7 +160,9 @@ function createScreens(): string[] {
     screen.Notice$FailedToExport(),
     screen.Notice$Publishing(),
     ...publishErrors.map((error) => screen.Notice$FailedToPublish(gif(1), error)),
-    screen.Notice$Published(gif(1), `https://img.example/i/${"a".repeat(26)}.gif`),
+    ...[screen.Copy$NotCopied(), screen.Copy$Copied(), screen.Copy$FailedToCopy()].map((copy) =>
+      screen.Notice$Published(gif(1), `https://img-staging.lgiftm.app/i/${"a".repeat(26)}.gif`, copy),
+    ),
     ...[
       login_failure.LoginFailure$Cancelled(),
       login_failure.LoginFailure$NotStarted(),
@@ -177,8 +198,8 @@ const findBrokenLayouts = (page: Page, screens?: string[], findsBrokenWords = tr
         const texts = document.createTreeWalker(document.querySelector("#app")!, NodeFilter.SHOW_TEXT);
         while (findsBrokenWords && texts.nextNode()) {
           const { currentNode: node } = texts;
-          // URL とファイル名は、どこで折り返してもよい
-          if (/\.(gif|png)$/.test(node.nodeValue!)) continue;
+          // URL とファイル名と Markdown は、どこで折り返してもよい
+          if (/\.(gif|png)\)?$/.test(node.nodeValue!)) continue;
           // 空白と wbr と、「 の前だけで折り返す。wbr の前後は、別のノードになっている
           for (const word of node.nodeValue!.matchAll(/「?[^ 「]+/g)) {
             const range = document.createRange();
@@ -206,7 +227,7 @@ const findBrokenLayouts = (page: Page, screens?: string[], findsBrokenWords = tr
           }
         }
         for (const row of document.querySelectorAll(
-          "#app, header.bar, .buttons, .notice, .actions, li, .confirmation, .choices",
+          "#app, header.bar, .buttons, .notice, .actions, li, .tools, .uncopied, .confirmation, .choices",
         )) {
           const parts = [...row.querySelectorAll(":scope > :not(h1, dialog)")];
           const { bottom } = row.getBoundingClientRect();
@@ -460,7 +481,7 @@ for (const [type, viewports] of [
     // 本物の API は GitHub でのログインが要るので、応答だけを偽物にする
     test("書き出した GIF を発行し、URL を出す", async () => {
       const { page, problems } = await openPage(browser, PC, "reduce");
-      const url = `https://img.example/i/${"a".repeat(26)}.gif`;
+      const url = `https://img-staging.lgiftm.app/i/${"a".repeat(26)}.gif`;
       const answers = [
         { status: 200, json: { url } },
         { status: 401, json: { error: "not-logged-in" } },
@@ -563,6 +584,10 @@ for (const [type, viewports] of [
       // 1 回押すと、前の文や空白を入れずに、URL だけが選ばれる
       await page.locator(".url").click();
       assert.equal(await page.evaluate(() => String(getSelection())), url);
+      const copied = await replaceClipboard(page);
+      await page.getByRole("button", { name: /^Markdown\sをコピー$/ }).press("Enter");
+      await page.getByText("Markdown をコピーしました".replace(" ", "\u{a0}")).waitFor();
+      assert.deepEqual(await copied(), [`![LGTM](${url})`]);
       assert.deepEqual(problems, []);
 
       // 断られると、ブラウザもコンソールに書くので、ここからは problems を見ない
@@ -779,6 +804,97 @@ for (const [type, viewports] of [
         true,
       );
       await page.getByText("9 枚を表示しています".replace(" ", "\u{a0}")).waitFor();
+      await checkLayout();
+      assert.deepEqual(problems, []);
+      await page.close();
+    });
+
+    test("一覧から Markdown をコピーし、できなければ、選んでコピーできる文を出す", async () => {
+      const { page, problems, images } = await openGallery("no-preference");
+      const checkLayout = async () => {
+        for (const width of [320, 390, 640, 641, 1440]) {
+          await page.setViewportSize({ width, height: 844 });
+          assert.deepEqual(await findBrokenLayouts(page), [], String(width));
+        }
+        assert.deepEqual(await findBrokenLargeLayouts(page), []);
+        await page.setViewportSize(PC);
+      };
+      await page.getByRole("button", { name: "公開した画像" }).press("Enter");
+      const rows = page.locator("dialog li");
+      await rows.nth(9).waitFor();
+      const name = / の Looks good の Markdown をコピー$/;
+      // 停止中の画像には出さない
+      assert.equal(await rows.getByRole("button", { name }).count(), 9);
+      assert.equal(await rows.nth(1).getByRole("button", { name }).count(), 0);
+
+      const markdown = `![Looks good](${images[2]!.url})`;
+      const copied = await replaceClipboard(page);
+      const button = rows.nth(2).getByRole("button", { name });
+      const box = async (locator: Locator) => {
+        const found = await locator.boundingBox();
+        assert.ok(found);
+        return { ...found, right: found.x + found.width, bottom: found.y + found.height };
+      };
+      for (const [width, text] of [
+        [320, "コピー"],
+        [640, "コピー"],
+        [641, "Markdown をコピー"],
+      ] as const) {
+        await page.setViewportSize({ width, height: 844 });
+        assert.equal(await button.innerText(), text);
+        // ボタンは同じ幅に広がることがあるので、中の文の右端を比べる
+        const rights = await page.locator(".tools button").evaluateAll((buttons) =>
+          buttons.map((button) => {
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            return range.getBoundingClientRect().right;
+          }),
+        );
+        assert.ok(rights.length === 19 && Math.max(...rights) - Math.min(...rights) < 0.01, rights.join());
+      }
+      for (const width of [640, 641]) {
+        await page.setViewportSize({ width, height: 844 });
+        // 「削除」が消えても、その所に「コピー」を下げない
+        const { y } = await box(button);
+        await rows
+          .nth(2)
+          .getByRole("button", { name: /を削除$/ })
+          .click();
+        const cancel = rows.nth(2).getByRole("button", { name: /の削除をキャンセル$/ });
+        await cancel.waitFor();
+        const list = await box(page.locator(".scroll"));
+        const picture = await box(rows.nth(2).locator(".picture"));
+        assert.ok(list.y <= picture.y && Math.abs((await box(button)).y - Math.min(y, picture.y)) < 1);
+        await cancel.click();
+        await cancel.waitFor({ state: "detached" });
+      }
+      await page.setViewportSize(PC);
+      await button.press("Enter");
+      await rows.nth(2).getByText("コピーしました").waitFor();
+      assert.deepEqual(await copied(), [markdown]);
+      assert.equal(await button.evaluate((element) => element === document.activeElement), true);
+      await checkLayout();
+
+      await replaceClipboard(page, false);
+      // 一覧の下の端で失敗しても、代わりの文が見える
+      const list = await box(page.locator(".scroll"));
+      const edge = rows.nth(6);
+      await edge.evaluate((row) => row.scrollIntoView({ block: "end" }));
+      const last = edge.getByRole("button", { name });
+      await last.press("Enter");
+      await edge.getByText("コピーできませんでした").waitFor();
+      const uncopied = await box(edge.locator(".uncopied"));
+      assert.ok(uncopied.y >= list.y && uncopied.bottom <= list.bottom + 1, JSON.stringify([uncopied, list]));
+      assert.equal(await last.evaluate((element) => element === document.activeElement), true);
+      // 文は行の幅いっぱいに出し、右端をボタンの文にそろえる
+      const line = await box(edge.locator(".uncopied p").first());
+      assert.ok(Math.abs(line.x - (await box(edge.locator(".picture"))).x) < 0.01);
+      assert.ok(Math.abs(line.right - ((await box(last)).right - 8)) < 0.01);
+
+      await button.press("Enter");
+      await rows.nth(2).getByText("コピーできませんでした").waitFor();
+      await rows.nth(2).getByText(markdown, { exact: true }).click();
+      assert.equal(await page.evaluate(() => String(getSelection())), markdown);
       await checkLayout();
       assert.deepEqual(problems, []);
       await page.close();

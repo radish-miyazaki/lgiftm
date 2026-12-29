@@ -17,7 +17,8 @@ import { Result$Ok, Result$Ok$0 } from "../../build/dev/javascript/client/gleam.
 import { dispatch, send, start_server_component } from "../../build/dev/javascript/lustre/lustre.mjs";
 import { register_callback } from "../../build/dev/javascript/lustre/lustre/server_component.mjs";
 
-const IMAGE = "https://img.example/i/a.gif";
+Object.assign(globalThis, { IMAGE_ORIGIN: "https://img.example" });
+const IMAGE = `https://img.example/i/${"a".repeat(26)}.gif`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 let delays: number[] = [];
@@ -192,6 +193,8 @@ test("断られた理由の名前を読み、読めない応答は、確かめ�
     [() => new Response("<html>"), unknown],
     [() => assert.fail("つながらない"), unknown],
     [() => Response.json({ url: 1 }), unknown],
+    // 貼り付けて使うので、この環境の画像の URL でなければ出さない
+    [() => Response.json({ url: IMAGE.replace("img", "img-other") }), unknown],
     [() => Response.json({ url: IMAGE }, { status: 500 }), unknown],
   ] as const) {
     const page = await start(t, [answer]);

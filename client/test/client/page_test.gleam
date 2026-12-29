@@ -424,6 +424,64 @@ pub fn published_url_is_shown_test() {
   assert shows(page, url)
 }
 
+pub fn markdown_can_be_copied_after_publishing_test() {
+  let url = "https://img.example/i/a.gif"
+  let markdown = "![LGTM](" <> url <> ")"
+  let gif = exported_gif(bytes: 1, frame_count: 1)
+  let page =
+    start_with_exported_gif(gif)
+    |> click_publish
+    |> simulate.message(page.ApiPublishedGif(gif:, url:))
+  let button = query.and(query.tag("button"), query.text("Markdown\u{a0}をコピー"))
+  assert query.has(simulate.view(page), button)
+  // URL から読み上げ直さないように、結果は、知らせの外に出す。結果がないときも置いておく
+  let find = fn(page, class) {
+    let place = query.and(query.class(class), query.attribute("role", "status"))
+    let assert Ok(place) = query.find(simulate.view(page), query.element(place))
+    place
+  }
+  let copied_text = query.text("Markdown\u{a0}をコピーしました")
+  assert !query.has(find(page, "copy"), copied_text)
+
+  let copying = simulate.message(page, page.UserClickedCopy(markdown:))
+  assert !query.has(find(copying, "copy"), copied_text)
+  let copied = simulate.message(copying, page.BrowserCopied)
+  assert query.has(find(copied, "copy"), copied_text)
+  assert element.to_string(find(copied, "notice"))
+    == element.to_string(find(page, "notice"))
+  // もう一度押すと、前の結果を消してからコピーする
+  let clicked =
+    lustre.application(
+      init: fn(_) { #(None, effect.none()) },
+      update: fn(_, message) { #(Some(message), effect.none()) },
+      view: fn(_) { simulate.view(copied) },
+    )
+    |> simulate.start(Nil)
+    |> simulate.click(on: query.element(button))
+  assert simulate.model(clicked) == Some(page.UserClickedCopy(markdown:))
+  let again = simulate.message(copied, page.UserClickedCopy(markdown:))
+  assert simulate.model(again) == simulate.model(copying)
+
+  // コピーできなければ、選んでコピーできるように出す
+  let failed = simulate.message(copying, page.BrowserFailedToCopy)
+  let result = find(failed, "copy")
+  assert query.has(result, query.text("コピーできませんでした"))
+  assert query.has(result, query.and(query.class("url"), query.text(markdown)))
+  assert element.to_string(find(failed, "notice"))
+    == element.to_string(find(page, "notice"))
+
+  // 結果が届く前に、ほかの画像を公開したか、ほかの知らせに替わっている
+  let published = simulate.message(copying, page.ApiPublishedGif(gif:, url:))
+  use page <- list.each([
+    published,
+    copied,
+    failed,
+    start_with_exported_gif(gif),
+  ])
+  use late <- list.each([page.BrowserCopied, page.BrowserFailedToCopy])
+  assert simulate.model(simulate.message(page, late)) == simulate.model(page)
+}
+
 pub fn publish_failure_is_shown_test() {
   let again = "もう一度「公開する」を押してください。"
   let failed = "公開できませんでした"
@@ -689,6 +747,7 @@ pub fn account_failure_keeps_other_operation_test() {
     page.Published(
       gif: exported_gif(bytes: 1, frame_count: 1),
       url: "https://img.example/i/a.gif",
+      copy: page.NotCopied,
     ),
   ])
   use message <- list.each([

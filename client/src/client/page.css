@@ -21,7 +21,7 @@ p {
 #app {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto 1fr auto auto;
+  grid-template-rows: auto 1fr auto auto auto;
   min-height: 100dvh;
 }
 
@@ -222,7 +222,9 @@ svg {
 /* 言葉の途中で折り返さない。Safari は「、」の後ろでも折り返さなくなるので、文には wbr を置く */
 .hint p,
 .notice p,
+.copy p,
 .confirmation p,
+.uncopied p,
 .result p,
 .more p {
   word-break: keep-all;
@@ -255,11 +257,22 @@ svg {
 .notice a,
 .notice button {
   flex: none;
+  max-width: 100%;
+  white-space: normal;
+  word-break: keep-all;
 }
 
 .notice a,
 .notice button:not(.publish) {
   text-decoration: underline;
+}
+
+.copy {
+  background: var(--bar);
+}
+
+.copy:not(:empty) {
+  padding: 0 1rem 0.5rem;
 }
 
 .actions {
@@ -401,8 +414,21 @@ li {
   cursor: default;
 }
 
-li > .link {
+/* 上にそろえる。確認を開いて「削除」が消えたときに、「コピー」が同じ所に下がると、続けて押される */
+.tools {
+  display: grid;
+  align-self: start;
   margin-left: auto;
+}
+
+.tools button {
+  justify-self: end;
+}
+
+.uncopied {
+  box-sizing: border-box;
+  flex: 1 0 100%;
+  padding: 0.5rem 0.5rem 0 0;
 }
 
 .confirmation {
@@ -460,13 +486,19 @@ li > .link {
   .picture {
     width: 7rem;
   }
+
+  .long {
+    display: none;
+  }
 }
 
 /* 狭い画面で文字を大きくすると、長い言葉が 1 行に入らないので、言葉の途中でも折り返す */
 @media (max-width: 19rem) {
   .hint p,
   .notice p,
+  .copy p,
   .confirmation p,
+  .uncopied p,
   .result p,
   .more p {
     word-break: normal;
