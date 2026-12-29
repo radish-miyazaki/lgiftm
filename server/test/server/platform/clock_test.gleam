@@ -1,4 +1,4 @@
-import server/clock
+import server/platform/clock
 
 pub fn now_does_not_go_back_test() {
   let before = clock.now()
