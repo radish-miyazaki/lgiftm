@@ -3,6 +3,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { App$App } from "./account/login.mjs";
 import { Environment$Environment, handle } from "./api.mjs";
 import { run } from "./image/cleanup.mjs";
+import { buckets } from "./image/delete.mjs";
 import { Destination$Destination } from "./image/publish_request.mjs";
 import { check_range, copy, Steps$Steps } from "./image/upload.mjs";
 import type { Database } from "./platform/d1.ts";
@@ -65,9 +66,11 @@ export default {
       env.LOGIN_LIMITER,
       (url, init) => fetch(url, init),
       Destination$Destination(env.UPLOADS, env.IMAGES, steps, env.IMAGE_ORIGIN),
+      buckets(env.IMAGES, env.STOPPED, env.UPLOADS),
     );
     const reply = handle(request, environment);
-    // 応答を受け取る前に接続が切れても、発行を終えるか、同じ番号で送り直せるようにするまで続ける
+    // 応答を受け取る前に接続が切れても、発行なら、終えるか、同じ番号で送り直せるようにするまで、
+    // 削除なら、3 つの bucket に試し終えるまで続ける
     context.waitUntil(reply);
     return toResponse(await reply);
   },

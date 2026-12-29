@@ -311,22 +311,25 @@ pub fn reject(
 }
 
 /// 本人の画像を、削除する状態にする。本人の画像がなければ False を返す。
-/// 応答が届かずに送り直されたときも、R2 から消し直せるように True を返す
+/// 応答が届かずに送り直されたときも、R2 から消し直せるように True を返すが、行は書き直さない
 pub fn start_deleting(
   database: Database,
   id: ImageId,
   account_id: Int,
   now now: Int,
 ) -> Promise(Result(Bool, BatchError)) {
-  let statement =
+  let statements = [
     Statement(
-      "UPDATE images
-       SET state_changed_at = CASE state WHEN 'deleting' THEN state_changed_at ELSE ?3 END, state = 'deleting'
-       WHERE id = ?1 AND account_id = ?2
-       RETURNING id",
+      "UPDATE images SET state = 'deleting', state_changed_at = ?3
+       WHERE id = ?1 AND account_id = ?2 AND state <> 'deleting'",
       [id_value(id), Integer(account_id), Integer(now)],
-    )
-  d1.batch(database, [statement], decode.at([0], has_rows()))
+    ),
+    Statement("SELECT id FROM images WHERE id = ?1 AND account_id = ?2", [
+      id_value(id),
+      Integer(account_id),
+    ]),
+  ]
+  d1.batch(database, statements, decode.at([1], has_rows()))
 }
 
 /// 準備中のまま時間のたった画像を、古い順に limit 枚まで削除する状態にし、その ID を返す。

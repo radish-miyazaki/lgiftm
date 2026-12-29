@@ -6,6 +6,8 @@ import gleam/option.{None, Some}
 import gleam/result
 import server/account/login
 import server/account/session
+import server/image/delete.{type Buckets}
+import server/image/delete_request
 import server/image/publish_request.{type Destination}
 import server/platform/clock
 import server/platform/d1.{type BatchError, type Database}
@@ -24,6 +26,8 @@ pub type Environment {
     login_limiter: Limiter,
     fetch: Fetch,
     destination: Destination,
+    /// 画像を消す bucket
+    buckets: Buckets,
   )
 }
 
@@ -38,6 +42,8 @@ pub type Route {
   /// ログインしているかを返す
   ShowSession
   PublishImage
+  /// id は、形を確かめていない
+  DeleteImage(id: String)
   NotFound
 }
 
@@ -58,6 +64,7 @@ pub fn route(method: String, path: String) -> Route {
     "POST", "/api/auth/logout" -> LogOut
     "GET", "/api/auth/session" -> ShowSession
     "POST", "/api/images" -> PublishImage
+    "DELETE", "/api/images/" <> id -> DeleteImage(id:)
     _, _ -> NotFound
   }
 }
@@ -66,7 +73,8 @@ pub fn route(method: String, path: String) -> Route {
 @internal
 pub fn sender(route: Route) -> Sender {
   case route {
-    StartLogin | LogOut -> Screen(content_type: "application/json")
+    StartLogin | LogOut | DeleteImage(id: _) ->
+      Screen(content_type: "application/json")
     PublishImage -> Screen(content_type: "image/gif")
     // GitHub から移ってくるので、画面の要求にはならない。代わりに login.finish が state を確かめる
     FinishLogin -> Anyone
@@ -110,6 +118,7 @@ fn answer(
     login_limiter:,
     fetch:,
     destination:,
+    buckets:,
   ) = environment
   case route {
     ShowVersion ->
@@ -152,11 +161,22 @@ fn answer(
         now: clock.seconds,
       )
     }
+    DeleteImage(id:) -> {
+      use account_id <- require_account(request, database)
+      delete_request.delete(
+        id,
+        account_id,
+        database,
+        from: buckets,
+        now: clock.seconds(),
+      )
+    }
     NotFound -> promise.resolve(http.reply(404))
   }
 }
 
-// ログインしていると分かるまで、本文を読まず、何も変えない
+// ログインしていると分かるまで、本文を読まず、何も変えない。
+// 断るときの本文は、削除のときも、発行と同じ形にする
 fn require_account(
   request: Request,
   database: Database,
