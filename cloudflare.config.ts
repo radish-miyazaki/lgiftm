@@ -15,7 +15,7 @@ export default defineConfig(({ mode }) => ({
       VERSION: bindings.versionMetadata(),
       ORIGIN: bindings.text(`https://${(mode === "production" ? PRODUCTION : STAGING).screen}`),
       // GitHub の OAuth App の Client ID。前が本番、後ろが staging の値。空のままでは、デプロイの前のチェックで止まる
-      GITHUB_CLIENT_ID: bindings.text(mode === "production" ? "" : ""),
+      GITHUB_CLIENT_ID: bindings.text(mode === "production" ? "" : "Ov23liByMYkUZXWftd4z"),
       // 値は、Cloudflare の画面で入れる
       GITHUB_CLIENT_SECRET: bindings.secret(),
       LOGIN_LIMITER: bindings.rateLimit({
