@@ -40,6 +40,7 @@ pub fn silent_failure_test() {
     #(NotStored(publish.InvalidGif), InvalidGif),
     #(NotStored(publish.ImageExists), KeyUsed),
     #(NotStored(publish.Interrupted(publication.TakenOver)), Running),
+    #(NotStored(publish.Interrupted(publication.Deleted)), KeyUsed),
     #(NotCompleted(publication.PermissionLost), NotAllowed),
     #(NotCompleted(publication.PublishingStopped), Stopped),
     #(NotCompleted(publication.TakenOver), Running),
@@ -56,6 +57,10 @@ pub fn logged_failure_test() {
     #(NotStarted(publication.RunFailed(error)), "D1 につながらない"),
     #(NotCompleted(publication.CompletionFailed(error)), "D1 につながらない"),
     #(NotStored(publish.StoreFailed("R2 につながらない")), "R2 につながらない"),
+    #(
+      NotStored(publish.Interrupted(publication.CompletionFailed(error))),
+      "D1 につながらない",
+    ),
     #(NotStored(publish.SizeMismatch), "届いた長さが、申し込んだ長さと違う"),
   ]
   use #(error, reason) <- list.each(failures)
