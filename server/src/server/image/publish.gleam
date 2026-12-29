@@ -133,7 +133,12 @@ fn run(
   case started {
     Ok(Nil) -> {
       let check_run = fn() { record.check_run(database, id, run_id:) }
-      use stored <- promise.chain(store_safely(store, id, request, check_run))
+      // 予想していない例外でも、実行を終える
+      use stored <- promise.chain(
+        promise.attempt(fn() { store(id, request, check_run) }, fn(reason) {
+          Error(StoreFailed(reason:))
+        }),
+      )
       finish(database, id, run_id, stored, now)
     }
     // 応答だけが失敗し、始まっていることがあるので、終えてから返す
@@ -181,21 +186,6 @@ fn finish(
     | Error(StoreFailed(reason: _) as error) ->
       record.end_run(database, id, run_id:) |> fail(NotStored(error))
   }
-}
-
-// 予想していない例外でも、実行を終えられるように、値に直す
-fn store_safely(
-  store: Store,
-  id: ImageId,
-  request: record.Request,
-  check_run: fn() -> Promise(Result(Nil, CompletionError)),
-) -> Promise(Result(Gif, StoreError)) {
-  let stored = {
-    use Nil <- promise.chain(promise.resolve(Nil))
-    store(id, request, check_run)
-  }
-  use reason <- promise.rescue(stored)
-  Error(StoreFailed(reason:))
 }
 
 // 実行を終えられなくても、時間がたてば引き継げるので、発行できなかった理由のほうを返す
