@@ -3,10 +3,18 @@ import type { Outcome } from "../notify/messages.ts";
 
 export type Share = { id: string; percentage: number };
 
+// バージョンを切り替えても変わらない設定。undefined は、応答に項目がないことを表す
+export type Settings = {
+  workersDev: boolean | undefined;
+  previews: boolean | undefined;
+  logs: Record<string, unknown>;
+};
+
 // Cloudflare を呼ぶ操作。テストでは差し替える
 export type Cloudflare = {
   // 100% でデプロイしているバージョン
   current: () => Promise<string>;
+  settings: () => Promise<Settings>;
   // D1 をいまの状態に戻すときに使う値
   bookmark: (database: string) => Promise<string>;
   // まだ適用していない migration の名前
@@ -28,6 +36,19 @@ export type Options = {
 
 const describe = (error: unknown): string => (error instanceof Error ? error.message : "原因が分からない");
 
+// workers.dev と Preview URLs からは、Worker を開けないようにしておく
+async function checkSettings(cloudflare: Cloudflare, log: Options["log"]): Promise<void> {
+  const { workersDev, previews, logs } = await cloudflare.settings();
+  for (const [name, isEnabled] of [
+    ["workers.dev", workersDev],
+    ["Preview URLs", previews],
+  ] as const) {
+    if (isEnabled === undefined) throw new Error(`cf の応答に、${name} の設定がない`);
+    if (isEnabled) throw new Error(`${name} が有効になっている`);
+  }
+  log(`設定を確かめた。ログの設定: ${JSON.stringify(logs)}`);
+}
+
 // 前のバージョンでも動く変更だけをチェックで通しているので、前のバージョンに戻すときも、適用した migration は戻さない
 async function migrate(cloudflare: Cloudflare, database: string, log: Options["log"]): Promise<void> {
   log(`D1 の復元地点: ${await cloudflare.bookmark(database)}`);
@@ -44,6 +65,7 @@ export async function deploy({ commit, database, cloudflare, confirm, log }: Opt
   const previous = await cloudflare.current();
   log(`いまのバージョン: ${previous}`);
   // ここから upload までの失敗では、いまのバージョンが動き続ける
+  await checkSettings(cloudflare, log);
   if (database) await migrate(cloudflare, database, log);
   const id = await cloudflare.upload(commit);
   log(`アップロードしたバージョン: ${id}`);
@@ -56,6 +78,8 @@ export async function deploy({ commit, database, cloudflare, confirm, log }: Opt
     await confirm({ id, commit }, "direct");
     log("0% で確かめた");
     await cloudflare.place([{ id, percentage: 100 }]);
+    // デプロイで設定が変わっていないかを見る
+    await checkSettings(cloudflare, log);
     await confirm({ id, commit }, "public");
     log("100% で確かめた");
     return "deployed";
