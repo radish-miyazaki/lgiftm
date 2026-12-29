@@ -520,6 +520,19 @@ for (const [type, viewports] of [
       await page.getByRole("button", { name: "GIF を作成" }).click();
       await publish.click();
       await page.getByText("ログインの有効期限が切れています").waitFor();
+      // 補足は、1 行目より小さい、灰色の字にする
+      assert.deepEqual(
+        await page.locator(".message p").evaluateAll((lines) =>
+          lines.map((line) => {
+            const { color, fontSize } = getComputedStyle(line);
+            return [color, fontSize];
+          }),
+        ),
+        [
+          ["rgb(255, 157, 138)", "16px"],
+          ["rgb(168, 168, 168)", "14px"],
+        ],
+      );
       await checkLayout(true);
       assert.deepEqual(sent, Array(2).fill("POST /api/images lgtm image/gif"));
       await page.close();

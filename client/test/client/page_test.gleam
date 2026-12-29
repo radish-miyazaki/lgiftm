@@ -105,6 +105,33 @@ fn has_disabled(page: Page, selector: query.Selector) -> Bool {
   )
 }
 
+pub fn hint_is_shown_until_image_is_opened_test() {
+  let lines = fn(page) {
+    query.element(query.class("hint"))
+    |> query.descendant(query.tag("p"))
+    |> query.find_all(in: simulate.view(page))
+  }
+  let assert [first, formats, sent] = lines(start())
+  assert query.matches(first, query.text("画像を選択するか、ここにドロップ"))
+  let is_detail = fn(line, text) {
+    query.matches(line, query.and(query.class("detail"), query.text(text)))
+  }
+  assert is_detail(formats, "GIF、PNG、JPEG、WebP")
+  assert is_detail(sent, "送信されるのは、公開する GIF\u{a0}だけです")
+  assert lines(start() |> open([], False)) == []
+}
+
+// 知らせが出たときに読み上げられるように、出る前から置いてある
+pub fn notice_is_read_aloud_test() {
+  let status = query.element(query.attribute("role", "status"))
+  let message = query.descendant(status, query.class("message"))
+  let page = start()
+  assert query.find(simulate.view(page), status) != Error(Nil)
+  assert query.find(simulate.view(page), message) == Error(Nil)
+  let page = simulate.message(page, page.UserOpenedPage("failed"))
+  assert query.find(simulate.view(page), message) != Error(Nil)
+}
+
 pub fn moving_image_plays_test() {
   let page = start() |> open([50, 100], False)
   assert shows(page, "a.gif")
