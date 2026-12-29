@@ -8,6 +8,8 @@ export type Run = (args: string[]) => Promise<Result & { uploaded: string }>;
 
 const MIGRATIONS = join(import.meta.dirname, "../../server/migrations");
 const BOOKMARK = /^[0-9a-f]+(?:-[0-9a-f]+)+$/;
+const ATTEMPTS = 3;
+const INTERVAL = 2_000;
 const VERSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -18,6 +20,20 @@ export function parse(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+const fields = (value: unknown): Record<string, unknown> => (isObject(value) ? value : {});
+const readFlag = (value: unknown) => (typeof value === "boolean" ? value : undefined);
+
+// 表示してよいように、名前が決まっている真偽値と数と、destinations の件数だけを取り出す
+function readSampling(value: unknown): Record<string, unknown> {
+  const { destinations, ...rest } = fields(value);
+  const names = ["enabled", "head_sampling_rate", "invocation_logs", "persist"];
+  const entries = names.map((name) => [name, rest[name]] as const);
+  return {
+    ...Object.fromEntries(entries.filter(([, item]) => typeof item === "boolean" || typeof item === "number")),
+    ...(Array.isArray(destinations) && { destinations: destinations.length }),
+  };
 }
 
 function readId(value: unknown): string {
@@ -44,7 +60,11 @@ function describeFailure(stderr: string): string {
   return "番号なし";
 }
 
-export function createCloudflare(worker: string, run: Run): Cloudflare {
+export function createCloudflare(
+  worker: string,
+  run: Run,
+  wait: (milliseconds: number) => Promise<unknown>,
+): Cloudflare {
   async function call(name: string, args: string[]) {
     const result = await run(args);
     if (result.code !== 0) throw new Error(`${name}に失敗した（${describeFailure(result.stderr)}）`);
@@ -61,6 +81,29 @@ export function createCloudflare(worker: string, run: Run): Cloudflare {
       const full = versions.find((version) => version["percentage"] === 100);
       if (!full) throw new Error("100% でデプロイしているバージョンがない");
       return readId(full["version_id"]);
+    },
+    async settings() {
+      // 一時的な失敗だけで、正常なバージョンを戻さないように、やり直す
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const { stdout } = await call("設定の取得", ["workers", "get", "--worker", worker]);
+          const { subdomain, observability } = fields(parse(stdout));
+          // cf は、応答を読めなくても、終了コード 0 で終わることがある
+          if (!isObject(subdomain)) throw new Error("cf の応答に、設定がない");
+          const { logs, traces, issues } = fields(observability);
+          return {
+            workersDev: readFlag(subdomain["enabled"]),
+            previews: readFlag(subdomain["previews_enabled"]),
+            logs: {
+              ...readSampling(observability),
+              ...{ logs: readSampling(logs), traces: readSampling(traces), issues: readSampling(issues) },
+            },
+          };
+        } catch (error) {
+          if (attempt === ATTEMPTS) throw error;
+          await wait(INTERVAL);
+        }
+      }
     },
     async bookmark(database) {
       const { stdout } = await call("復元地点の取得", ["d1", "time-travel", "get-bookmark", database]);
