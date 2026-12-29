@@ -70,6 +70,28 @@ pub fn head(
   }
 }
 
+/// 短い文を読む。なければ None を返す
+pub fn read_text(
+  bucket: Bucket,
+  key: String,
+) -> Promise(Result(Option(String), String)) {
+  use outcome <- promise.map(start_reading_text(bucket, key))
+  case outcome {
+    Done(Written(text:)) -> Ok(Some(text))
+    Done(NotWritten) -> Ok(None)
+    Failed(reason:) -> Error(reason)
+  }
+}
+
+/// 短い文を置く。同じキーのものがあれば、置き換える
+pub fn write_text(
+  bucket: Bucket,
+  key: String,
+  text: String,
+) -> Promise(Result(Nil, String)) {
+  start_writing_text(bucket, key, text) |> promise.map(to_result)
+}
+
 /// なくても成功とする
 pub fn delete(bucket: Bucket, key: String) -> Promise(Result(Nil, String)) {
   remove(bucket, key) |> promise.map(to_result)
@@ -85,6 +107,12 @@ pub type Outcome(value) {
 pub type Found {
   Found(stored: Stored)
   Missing
+}
+
+@internal
+pub type Text {
+  Written(text: String)
+  NotWritten
 }
 
 fn to_result(outcome: Outcome(a)) -> Result(a, String) {
@@ -134,6 +162,18 @@ pub fn start_reading(
 @external(javascript, "./r2.ts", "head")
 @internal
 pub fn find(bucket: Bucket, key: String) -> Promise(Outcome(Found))
+
+@external(javascript, "./r2.ts", "readText")
+@internal
+pub fn start_reading_text(bucket: Bucket, key: String) -> Promise(Outcome(Text))
+
+@external(javascript, "./r2.ts", "writeText")
+@internal
+pub fn start_writing_text(
+  bucket: Bucket,
+  key: String,
+  text: String,
+) -> Promise(Outcome(Nil))
 
 @external(javascript, "./r2.ts", "remove")
 @internal

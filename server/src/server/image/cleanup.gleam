@@ -3,6 +3,7 @@
 import core/image_id.{type ImageId}
 import gleam/list
 import server/image/delete.{type Buckets}
+import server/image/last_run.{type Checked}
 import server/image/record
 import server/platform/d1.{type BatchError, type Database}
 import server/platform/promise.{type Promise}
@@ -18,15 +19,15 @@ pub type Report {
 
 /// 削除中のまま時間のたった画像を、bucket から消し直してから、行を消す。
 /// その後で、発行の途中で止まった画像を削除中にし、bucket から消す。その行は、また時間をおいてから消す。
-/// D1 の行だけを見て決めるので、呼ぶ前に、D1 を過去に戻していないことを確かめる。
-/// now は、1970 年からの秒数（UTC）
+/// D1 の行だけを見て決めるので、先に last_run.check で、D1 が過去に戻されていないことを確かめる
 pub fn clean(
   database: Database,
   from buckets: Buckets,
-  now now: Int,
+  checked checked: Checked,
 ) -> Promise(Report) {
+  let now = last_run.now(checked)
   use finished <- promise.chain(finish_deleting(database, buckets, now))
-  use abandoned <- promise.map(erase_abandoned(database, buckets, now))
+  use abandoned <- promise.map(erase_abandoned(database, buckets, checked))
   Report(
     finished: finished.count,
     abandoned: abandoned.count,
@@ -69,12 +70,13 @@ fn finish_deleting(
 fn erase_abandoned(
   database: Database,
   buckets: Buckets,
-  now: Int,
+  checked: Checked,
 ) -> Promise(Progress) {
   use abandoned <- promise.chain(record.abandon(
     database,
     limit: batch_size,
-    now:,
+    last_run: last_run.last_run(checked),
+    now: last_run.now(checked),
   ))
   use id <- each(abandoned, "途中で止まった画像を削除中にできたか分からない")
   use erased <- promise.map(delete.erase_all(id, from: buckets))

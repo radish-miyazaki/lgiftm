@@ -2,7 +2,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type ImageId$, to_string } from "../../../build/dev/javascript/core/core/image_id.mjs";
-import { type Result, Result$Error, Result$Ok } from "../../../build/dev/javascript/server/gleam.mjs";
+import {
+  type Result,
+  Result$Error,
+  Result$isOk,
+  Result$Ok,
+  Result$Ok$0,
+} from "../../../build/dev/javascript/server/gleam.mjs";
 import {
   clean,
   Report$Report$abandoned,
@@ -10,6 +16,8 @@ import {
   Report$Report$finished,
 } from "../../../build/dev/javascript/server/server/image/cleanup.mjs";
 import { Buckets$Buckets } from "../../../build/dev/javascript/server/server/image/delete.mjs";
+import { check } from "../../../build/dev/javascript/server/server/image/last_run.mjs";
+import type { Bucket } from "../../../build/dev/javascript/server/server/platform/r2.ts";
 import type { Database } from "../../../build/dev/javascript/server/server/platform/d1.ts";
 import { backend, migrate } from "../backend.ts";
 
@@ -50,6 +58,19 @@ async function create(rows: Record<string, Row>) {
         [row["state"], row["state_changed_at"]],
       ]),
     );
+  // 片付ける前に要る、D1 が過去に戻されていないことを確かめた印
+  await exec("UPDATE health SET last_run_at = 1");
+  const records: Bucket = {
+    get: async () => ({ version: "", body: new Blob(["1"]).stream() }),
+    put: async () => ({ etag: "", version: "", size: 1 }),
+    head: async () => assert.fail(),
+    delete: async () => assert.fail(),
+  };
+  async function createChecked(now: number) {
+    const checked = await check(database, records, now);
+    assert.ok(Result$isOk(checked));
+    return Result$Ok$0(checked)!;
+  }
   const erased: string[] = [];
   return {
     database,
@@ -61,14 +82,18 @@ async function create(rows: Record<string, Row>) {
       now = NOW,
       connection = database,
       fail = () => false,
-    }: { now?: number; connection?: Database; fail?: (name: Name, id: string) => boolean } = {}) {
+      // 確かめた後、片付ける前に、D1 で実行する文
+      change = "SELECT 1",
+    }: { now?: number; connection?: Database; fail?: (name: Name, id: string) => boolean; change?: string } = {}) {
       erased.length = 0;
       const [open, stopped, uploads] = NAMES.map((name): Erase => async (id) => {
         const target = toName(to_string(id));
         erased.push(`${name} ${target} ${(await images())[target]?.[0]}`);
         return fail(name, target) ? Result$Error("失敗") : Result$Ok(undefined);
       });
-      const report = await clean(connection, Buckets$Buckets(open!, stopped!, uploads!), now);
+      const checked = await createChecked(now);
+      await exec(change);
+      const report = await clean(connection, Buckets$Buckets(open!, stopped!, uploads!), checked);
       return {
         finished: Report$Report$finished(report),
         abandoned: Report$Report$abandoned(report),
@@ -182,6 +207,19 @@ test("1 回に片付ける枚数を限り、古いものから進める", async 
   assert.deepEqual(rows["pa"], ["preparing", changed(0)]);
   assert.equal(Object.keys(rows).length, 22);
   assert.deepEqual(await clean(), { finished: 1, abandoned: 1, failures: [] });
+});
+
+test("確かめた後で D1 が過去に戻されたら、準備中の画像を片付けない", async () => {
+  const state = "preparing";
+  for (const change of [`UPDATE health SET last_run_at = ${NOW - 1}`, "DELETE FROM health"]) {
+    const { clean, images, erased } = await create({ a: { state } });
+    assert.deepEqual(await clean({ change }), { finished: 0, abandoned: 0, failures: [] });
+    assert.deepEqual(erased, []);
+    assert.deepEqual(await images(), { a: [state, NOW - HOUR] });
+  }
+  // 重なって動いた別の回が、日時を先に進めたときは続ける
+  const { clean } = await create({ a: { state } });
+  assert.equal((await clean({ change: `UPDATE health SET last_run_at = ${NOW + 1}` })).abandoned, 1);
 });
 
 // D1 の、at 番目の呼び出しだけを失敗させる。isDone なら、実行した後に応答だけを失敗させる
