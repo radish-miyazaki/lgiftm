@@ -653,6 +653,8 @@ for (const [type, viewports] of [
       // Enter キーを押し続けても閉じないように、「閉じる」でなく一覧に移る
       const list = page.locator("#gallery-list");
       assert.equal(await isFocused(list), true);
+      // 画像の隣に出すのは、日時だけ
+      assert.match(await rows.first().locator(".about").innerText(), /^\d+\/\d+\/\d+ \d+:\d+$/);
       const more = page.getByRole("button", { name: "もっと見る" });
       await more.press("Enter");
       await rows.nth(10).waitFor();
