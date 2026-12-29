@@ -11,6 +11,7 @@ import {
 import type { Body } from "./r2.ts";
 
 export type Request = globalThis.Request;
+export type Response = globalThis.Response;
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 const TIMEOUT_MS = 10_000;
@@ -18,6 +19,8 @@ const TIMEOUT_MS = 10_000;
 export const method = (request: Request): string => request.method;
 
 export const path = (request: Request): string => new URL(request.url).pathname;
+
+export const search = (request: Request): string => new URL(request.url).search;
 
 export const body = (request: Request): Body => request.body ?? new Blob().stream();
 
@@ -51,8 +54,8 @@ export async function exchange(
   }
 }
 
-export const toResponse = (reply: Reply$): Response =>
-  new Response(Reply$Reply$body(reply) || null, {
-    status: Reply$Reply$status(reply),
-    headers: [...Reply$Reply$headers(reply)],
-  });
+const toInit = (reply: Reply$) => ({ status: Reply$Reply$status(reply), headers: [...Reply$Reply$headers(reply)] });
+
+export const toResponse = (reply: Reply$): Response => new Response(Reply$Reply$body(reply) || null, toInit(reply));
+
+export const stream = (reply: Reply$, body: Body): Response => new Response(body, toInit(reply));

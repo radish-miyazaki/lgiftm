@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { Miniflare } from "miniflare";
 import { Result$Error$0, Result$isOk, Result$Ok } from "../../build/dev/javascript/server/gleam.mjs";
-import { serveImage } from "../../build/dev/javascript/server/server/image_storage.ts";
+import { serve as serveImage } from "../../build/dev/javascript/server/server/delivery.mjs";
 import { clean_uploads } from "../../build/dev/javascript/server/server/image/cleanup.mjs";
 import { copy } from "../../build/dev/javascript/server/server/image/upload.mjs";
 import { backend, migrate } from "../server/backend.ts";
