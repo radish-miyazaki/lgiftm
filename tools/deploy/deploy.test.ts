@@ -470,13 +470,22 @@ test("必須の項目がない binding と、一覧にない種類の binding �
   const DB = { type: "d1", id: OLD };
   assert.equal(await check({ VERSION, DB, IMAGES }), OLD);
   assert.equal(await check({ VERSION, IMAGES }), undefined);
-  // 画像の Worker は、D1 を使わない
-  await assert.rejects(check({ VERSION, IMAGES, DB }, "lgiftm-img"), /使ってよい種類の binding ではない: DB/);
+  const SECRET = { type: "secret" };
+  const TEXT = { type: "text", value: "a" };
+  assert.equal(await check({ IMAGES, SECRET, TEXT }), undefined);
+  // どれも、画像の Worker では断る
+  for (const [name, binding] of Object.entries({ DB, SECRET, TEXT })) {
+    const env = { VERSION, IMAGES, [name]: binding };
+    await assert.rejects(check(env, "lgiftm-img"), new RegExp(`使ってよい種類の binding ではない: ${name}`));
+  }
   await assert.rejects(check({ IMAGES, DB, OTHER: { type: "d1", id: NEW } }), /2 つ以上ある/);
 
   await assert.rejects(check({ IMAGES, DB: { type: "d1", name: "database" } }), /id がない: DB/);
   await assert.rejects(check({ IMAGES, DB: { type: "d1", id: "" } }), /id がない: DB/);
   await assert.rejects(check({ VERSION, IMAGES: { type: "r2" } }), /name がない: IMAGES/);
+  for (const text of [{ type: "text" }, { type: "text", value: "" }]) {
+    await assert.rejects(check({ IMAGES, TEXT: text }), /value がない: TEXT/);
+  }
   await assert.rejects(check({ IMAGES, CACHE: { type: "kv", id: OLD } }), /使ってよい種類の binding ではない: CACHE/);
   await assert.rejects(check({ IMAGES, VERSION: null }), /使ってよい種類の binding ではない: VERSION/);
   for (const env of ["VERSION", undefined]) await assert.rejects(check(env), /binding を読み取れない/);
