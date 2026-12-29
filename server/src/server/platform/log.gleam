@@ -4,6 +4,10 @@
 @external(javascript, "./log.ts", "error")
 pub fn error(message: String, detail: String) -> Nil
 
+/// 失敗ではない記録。detail は error と同じ
+@external(javascript, "./log.ts", "info")
+pub fn info(message: String, detail: String) -> Nil
+
 /// 使う側の誤りなど、直さなくてよいもの。detail は error と同じ
 @external(javascript, "./log.ts", "warn")
 pub fn warn(message: String, detail: String) -> Nil

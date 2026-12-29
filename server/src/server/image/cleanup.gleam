@@ -1,13 +1,16 @@
 //// 削除中の画像と、発行の途中で止まった画像を、時間をおいて片付ける
 
 import core/image_id.{type ImageId}
+import gleam/int
 import gleam/list
 import gleam/result
+import gleam/string
 import server/image/delete.{type Buckets}
-import server/image/last_run.{type Checked}
+import server/image/last_run.{type Checked, FirstRun, NotRewound}
 import server/image/record
 import server/image/upload
 import server/platform/d1.{type BatchError, type Database}
+import server/platform/log
 import server/platform/promise.{type Promise}
 import server/platform/r2.{type Bucket, Listed}
 
@@ -24,6 +27,49 @@ pub type Report {
   /// finished は行まで消した枚数、abandoned は発行の途中から削除中にした枚数。
   /// failures はログに書く文で、画像の ID が入る。失敗した分は、次の回にやり直す
   Report(finished: Int, abandoned: Int, failures: List(String))
+}
+
+/// 1 時間ごとに 1 回呼ぶ。D1 が過去に戻されていないと確かめてから片付け、結果をログに書く。
+/// 片付けを止めたか、片付けられないものがあれば False を返す。
+/// now は、呼ばれる予定だった時刻で、1970 年からの秒数（UTC）
+pub fn run(
+  database: Database,
+  images images: Bucket,
+  stopped stopped: Bucket,
+  uploads uploads: Bucket,
+  now now: Int,
+) -> Promise(Bool) {
+  use compared <- promise.chain(last_run.check(database, stopped, now:))
+  case compared {
+    Error(error) -> {
+      log.error("片付けを止めた", last_run.describe(error))
+      promise.resolve(False)
+    }
+    Ok(FirstRun) -> {
+      log.info("最初の日時を書いた", "片付けは、次の回から始める")
+      promise.resolve(True)
+    }
+    Ok(NotRewound(checked:)) -> {
+      let buckets = delete.buckets(public: images, stopped:, uploads:)
+      use report <- promise.chain(clean(database, from: buckets, checked:))
+      use cleaned <- promise.map(clean_uploads(uploads, checked:))
+      let #(count, failures) = case cleaned {
+        Ok(count) -> #(count, report.failures)
+        Error(reason) -> #(0, list.append(report.failures, [reason]))
+      }
+      log.info(
+        "片付けた",
+        [
+          "消し終えた " <> int.to_string(report.finished),
+          "途中で止まっていた " <> int.to_string(report.abandoned),
+          "検査前 " <> int.to_string(count),
+        ]
+          |> string.join("、"),
+      )
+      list.each(failures, log.error("片付けられない", _))
+      failures == []
+    }
+  }
 }
 
 /// 削除中のまま時間のたった画像を、bucket から消し直してから、行を消す。

@@ -1,4 +1,4 @@
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, triggers } from "cf/config";
 import { PRODUCTION, STAGING } from "./hosts.ts";
 
 const chooseHosts = (mode: string | undefined) => (mode === "production" ? PRODUCTION : STAGING);
@@ -16,6 +16,8 @@ export default defineConfig(({ mode }) => ({
     observability: { enabled: true, issues: {} },
     // Worker を呼ぶのは /api/ の下だけ。ほかの GET には、ファイルがなくても、Worker を呼ばずに index.html を返す
     assets: { runWorkerFirst: ["/api/*"], notFoundHandling: "single-page-application" },
+    // 1 時間ごとの片付け。デプロイでは送られないので、変えるときは、Cloudflare の画面でも変える
+    triggers: mode === "production" ? [] : [triggers.scheduled({ schedule: "0 * * * *" })],
     env: {
       VERSION: bindings.versionMetadata(),
       ORIGIN: bindings.text(`https://${chooseHosts(mode).screen}`),
@@ -38,6 +40,8 @@ export default defineConfig(({ mode }) => ({
             // 検査前の画像
             UPLOADS: bindings.r2({ name: "lgiftm-uploads-staging" }),
             IMAGES: bindings.r2({ name: "lgiftm-images-staging" }),
+            // 運営者が止めた画像と、片付けが前回動いた日時
+            STOPPED: bindings.r2({ name: "lgiftm-stopped-staging" }),
           }),
     },
   },

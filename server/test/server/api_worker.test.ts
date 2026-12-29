@@ -29,12 +29,19 @@ test("戻り先のホスト名、Client ID、ログインの回数を数える�
   assert.notEqual(staging?.[2], production?.[2]);
 });
 
-test("画像の URL は環境ごとに分け、検査前と公開用の画像は、別の bucket に置く", () => {
-  const { IMAGE_ORIGIN: origin, UPLOADS: uploads, IMAGES: images } = readBindings("staging");
+test("画像の URL は環境ごとに分け、検査前、公開用、停止中の画像は、別の bucket に置く", () => {
+  const { IMAGE_ORIGIN: origin, UPLOADS, IMAGES, STOPPED } = readBindings("staging");
   assert.equal(origin.value, "https://img-staging.lgiftm.app");
   assert.equal(readBindings("production").IMAGE_ORIGIN.value, "https://img.lgiftm.app");
-  assert.notEqual(uploads.name, images.name);
-  for (const { name } of [uploads, images]) assert.match(name, /-staging$/);
+  const names = [UPLOADS, IMAGES, STOPPED].map(({ name }) => name);
+  assert.equal(new Set(names).size, 3);
+  for (const name of names) assert.match(name, /-staging$/);
+});
+
+test("1 時間ごとに片付けるのは、bucket のある staging だけ", () => {
+  const read = (mode: string) => Object(config({ mode, isPreview: false })).worker.triggers;
+  assert.deepEqual(read("staging"), [{ type: "scheduled", schedule: "0 * * * *" }]);
+  assert.deepEqual(read("production"), []);
 });
 
 test("動いているバージョンの ID と commit を返す", async () => {
