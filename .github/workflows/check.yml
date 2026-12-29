@@ -67,6 +67,36 @@ jobs:
         run: |
           node_modules/.bin/cf build --mode staging
           node --test server/test/integration/*.ts
+      - name: ブラウザが使う OS のパッケージをダウンロードする
+        # 配布サーバーが遅いとジョブ全体が時間切れになるので、時間を区切り、2 回目は別のサーバーから取る。
+        # インストールを途中で止めるとパッケージが壊れるので、ここではダウンロードだけを行う
+        run: |
+          # ダウンロードを減らすために、ランナーに入っているパッケージは新しくしない。次の手順の install-deps にも効く
+          echo 'APT::Get::Upgrade "false";' | sudo tee /etc/apt/apt.conf.d/99-no-upgrade
+          download() {
+            sudo timeout 60 apt-get update || return
+            # 足りないものがあるときも、終了コードは 0 にならないので、出力で見分ける
+            local output packages
+            output=$(node_modules/.bin/playwright-core install-deps --dry-run chromium webkit firefox) || true
+            case "$output" in
+              *"All system dependencies are installed."*) return ;;
+              *"Missing system dependencies ("*) ;;
+              *)
+                # 出力の形が変わったか、調べられない。サーバーを替えても直らないので、ここで終える
+                echo "::error::足りないパッケージの一覧を読み取れない: $output"
+                exit 1
+                ;;
+            esac
+            # 一覧にあるのは、足りないものと、そのために新しくするもの
+            mapfile -t packages < <(sed -n 's/^  //p' <<< "$output")
+            sudo timeout 120 apt-get install --yes --no-install-recommends --download-only \
+              --option APT::Get::Upgrade=true "${packages[@]}"
+          }
+          download || {
+            echo "::warning::パッケージのダウンロードに失敗したので、archive.ubuntu.com から取り直す"
+            echo "https://archive.ubuntu.com/ubuntu/" | sudo tee /etc/apt/apt-mirrors.txt
+            download
+          }
       - name: ブラウザをインストールする
         # フォルダの番号と URL は、playwright-core のバージョンごとに決まっている。
         # playwright-core install --dry-run で調べ、SHA-256 と一緒に直す
