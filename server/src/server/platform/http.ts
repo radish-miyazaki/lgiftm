@@ -8,6 +8,7 @@ import {
   Reply$Reply$headers,
   Reply$Reply$status,
 } from "./http.mjs";
+import type { Body } from "./r2.ts";
 
 export type Request = globalThis.Request;
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -17,6 +18,8 @@ const TIMEOUT_MS = 10_000;
 export const method = (request: Request): string => request.method;
 
 export const path = (request: Request): string => new URL(request.url).pathname;
+
+export const body = (request: Request): Body => request.body ?? new Blob().stream();
 
 export const readHeader = (request: Request, name: string): string => request.headers.get(name) ?? "";
 

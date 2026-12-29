@@ -7,6 +7,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import server/platform/promise.{type Promise}
+import server/platform/r2.{type Body}
 
 @external(javascript, "./http.ts", "Request")
 pub type Request
@@ -21,6 +22,10 @@ pub fn path(request: Request) -> String
 /// ない引数は、空の文字列にする
 @external(javascript, "./http.ts", "query")
 pub fn query(request: Request, name: String) -> String
+
+/// まだ読んでいない本文
+@external(javascript, "./http.ts", "body")
+pub fn body(request: Request) -> Body
 
 /// ないヘッダーと、値が空のヘッダーは、None にする
 pub fn header(request: Request, name: String) -> Option(String) {

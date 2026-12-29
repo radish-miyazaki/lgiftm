@@ -4,8 +4,7 @@ import { test, type TestContext } from "node:test";
 import { inspect } from "node:util";
 import { Option$isSome, Option$Some$0 } from "../../build/dev/javascript/gleam_stdlib/gleam/option.mjs";
 import { find } from "../../build/dev/javascript/server/server/account/session.mjs";
-import worker from "../../build/dev/javascript/server/server/api_worker.ts";
-import { BROKEN_DATABASE, createEnv, ORIGIN, REDIRECT_URI } from "./api_env.ts";
+import { BROKEN_DATABASE, createEnv, ORIGIN, REDIRECT_URI, send as sendRequest } from "./api_env.ts";
 import { backend, migrate } from "./backend.ts";
 import { FakeGitHub } from "./fake_github.ts";
 import { unwrap } from "./result.ts";
@@ -76,7 +75,7 @@ async function create(context: TestContext) {
   const send = async (request: Request, now = NOW) => {
     // 1 秒に足りない分は、切り捨てられる
     const { mock } = context.mock.method(Date, "now", () => now * 1000 + 999);
-    const response = await worker.fetch(request, env);
+    const response = await sendRequest(request, env);
     mock.restore();
     assert.equal(response.headers.get("cache-control"), "no-store");
     return response;

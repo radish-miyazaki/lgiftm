@@ -2,8 +2,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { is_from_screen } from "../../../build/dev/javascript/server/server/account/login.mjs";
-import worker from "../../../build/dev/javascript/server/server/api_worker.ts";
-import { createEnv, ORIGIN, REDIRECT_URI } from "../api_env.ts";
+import { createEnv, ORIGIN, REDIRECT_URI, send } from "../api_env.ts";
 import { backend, migrate } from "../backend.ts";
 
 // GitHub から戻った要求を 1 回送る。GitHub は、token と交換する要求に answer を返す
@@ -21,7 +20,7 @@ async function finish(context: TestContext, cookie: string, answer: object = { a
     sent.push(String(init.body ?? ""));
     return Response.json(replies.shift());
   });
-  const response = await worker.fetch(request, createEnv(database));
+  const response = await send(request, createEnv(database));
   fetch.restore();
   return {
     status: response.status,

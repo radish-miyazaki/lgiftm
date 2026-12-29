@@ -2,7 +2,10 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { STAGING } from "../../../hosts.ts";
+import { hash } from "../../build/dev/javascript/server/server/platform/secret.ts";
+import { migrate } from "../server/backend.ts";
 import { start } from "../server/build_output.ts";
+import { GIF, LARGE_GIF } from "../server/image/bucket.ts";
 
 const miniflare = start();
 after(() => miniflare.dispose());
@@ -35,6 +38,51 @@ test("ログインを始めると、GitHub の URL と、10 分で切れる Cook
 test("ログインしていないことを、D1 を読まずに返す", async () => {
   const response = await get("/api/auth/session");
   assert.deepEqual([response.status, await response.json()], [200, { is_logged_in: false }]);
+});
+
+test("GIF を発行し、公開用の bucket に置いた画像の URL を返す", async () => {
+  const bindings = await miniflare.getBindings<{ DATABASE: D1Database; UPLOADS: R2Bucket; IMAGES: R2Bucket }>();
+  const { DATABASE: database, UPLOADS: uploads, IMAGES: images } = bindings;
+  await migrate(database);
+  await database.batch(
+    [
+      "INSERT INTO accounts (id, is_allowed) VALUES (7, 1)",
+      `INSERT INTO sessions (hash, account_id, expires_at) VALUES ('${await hash("session-value")}', 7, 4000000000)`,
+      "INSERT INTO settings (id, daily_image_limit, total_bytes_limit) VALUES (1, 2, 1000000)",
+    ].map((sql) => database.prepare(sql)),
+  );
+  const publish = async (key: string, gif: Uint8Array<ArrayBuffer>) => {
+    const query = `key=${key}&phrase=ship-it`;
+    const response = await miniflare.dispatchFetch(`https://example.com/api/images?${query}`, {
+      method: "POST",
+      headers: {
+        origin: `https://${STAGING.screen}`,
+        "content-type": "image/gif",
+        cookie: "__Host-session=session-value",
+      },
+      body: gif,
+    });
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    return new URL(Object(JSON.parse(text)).url);
+  };
+
+  const sent = [
+    ["0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d", GIF],
+    ["1f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d", LARGE_GIF],
+  ] as const;
+  const urls: URL[] = [];
+  for (const [key, gif] of sent) {
+    const url = await publish(key, gif);
+    urls.push(url);
+    assert.equal(url.origin, `https://${STAGING.image}`);
+    const image = await images.get(url.pathname.slice(1));
+    assert.ok(image);
+    assert.ok(Buffer.from(await image.arrayBuffer()).equals(gif));
+    assert.deepEqual((await uploads.list()).objects, []);
+  }
+  // 1 日の上限の 2 枚を使ったが、同じ番号で送り直した分は数えない
+  for (const [index, [key, gif]] of sent.entries()) assert.deepEqual(await publish(key, gif), urls[index]);
 });
 
 test("ほかのパスは、画面の HTML とヘッダーを返す", async () => {
