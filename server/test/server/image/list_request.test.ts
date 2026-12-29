@@ -79,7 +79,7 @@ test("1 枚もなければ、空の一覧を返す", async (t) => {
 });
 
 test("next を after に渡すと、続きを返す", async (t) => {
-  const ids = Array.from({ length: 45 }, (_, index) => toId(String(100 + index)));
+  const ids = Array.from({ length: 25 }, (_, index) => toId(String(100 + index)));
   // 3 枚ずつ同じ日時にする
   const rows = ids.map((id, index) => ({ id, publishedAt: 1_800_000_000 + Math.floor(index / 3) }));
   const { read } = await create(t, rows);
@@ -92,7 +92,7 @@ test("next を after に渡すと、続きを返す", async (t) => {
     pages.push(images.map(({ id }: { id: string }) => id));
     query = next === null ? "" : `?after=${next}`;
   } while (query !== "" && pages.length < 5);
-  assert.deepEqual(pages, [ids.toReversed().slice(0, 20), ids.toReversed().slice(20, 40), ids.toReversed().slice(40)]);
+  assert.deepEqual(pages, [ids.toReversed().slice(0, 10), ids.toReversed().slice(10, 20), ids.toReversed().slice(20)]);
 });
 
 test("形の違う after は、一覧を読まずに断る", async (t) => {

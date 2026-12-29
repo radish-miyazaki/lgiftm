@@ -23,7 +23,7 @@ import { backend, migrate } from "../backend.ts";
 
 const ACCOUNT = 7;
 const OTHER = 8;
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 10;
 
 type Row = { id: string; account: number; state: string; publishedAt: number | null; phrase?: string };
 
@@ -87,11 +87,11 @@ test("本人の画像だけを新しい順に返し、同じ日時の画像も�
   assert.deepEqual(await readIds(), newestFirst(mine));
 });
 
-test("20 枚ちょうどなら続きはなく、21 枚なら続きがある", async () => {
+test("10 枚ちょうどなら続きはなく、11 枚なら続きがある", async () => {
   for (const [count, expected] of [
     [0, [0]],
-    [20, [20]],
-    [21, [20, 1]],
+    [10, [10]],
+    [11, [10, 1]],
   ] as const) {
     const { read } = await create(createRows(count, ACCOUNT));
     const first = await read();

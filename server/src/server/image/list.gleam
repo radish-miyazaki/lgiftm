@@ -14,7 +14,7 @@ import server/platform/d1.{
 import server/platform/promise.{type Promise}
 
 // 1 回に返す枚数
-const page_size = 20
+const page_size = 10
 
 pub type Page {
   /// next は、続きを読む位置。続きがなければ None

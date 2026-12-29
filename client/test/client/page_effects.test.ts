@@ -4,9 +4,14 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Request, Response } from "../../build/dev/javascript/client/client/platform/player.ts";
 import {
+  Message$BrowserClosedDialog,
+  Message$UserClickedOpen,
+} from "../../build/dev/javascript/client/client/gallery.mjs";
+import {
   app,
   Message$ApiCheckedAccount,
   Message$ApiEndedSession,
+  Message$GallerySentMessage,
   Message$UserCancelledExporting,
   Message$UserCancelledOpening,
   Message$UserClickedExport,
@@ -182,6 +187,17 @@ test("ログアウトの答えを待つ間にドロップした画像は、開�
   await drop();
   assert.equal(workers.length, count);
   await act(Message$ApiEndedSession(Result$Ok(undefined)));
+  await drop();
+  assert.equal(workers.length, count + 1);
+});
+
+test("公開した画像の一覧の上にドロップした画像は、閉じるまで開かない", async () => {
+  const { act, drop } = await start();
+  await act(Message$GallerySentMessage(Message$UserClickedOpen()));
+  const count = workers.length;
+  await drop();
+  assert.equal(workers.length, count);
+  await act(Message$GallerySentMessage(Message$BrowserClosedDialog()));
   await drop();
   assert.equal(workers.length, count + 1);
 });

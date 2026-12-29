@@ -19,6 +19,17 @@ pub fn to_name(phrase: Phrase) -> String {
   }
 }
 
+/// 画面に出す文
+pub fn to_text(phrase: Phrase) -> String {
+  case phrase {
+    Lgtm -> "LGTM"
+    Approved -> "Approved"
+    ShipIt -> "Ship it!"
+    NiceWork -> "Nice work"
+    LooksGood -> "Looks good"
+  }
+}
+
 pub fn from_name(name: String) -> Result(Phrase, Nil) {
   case name {
     "lgtm" -> Ok(Lgtm)
