@@ -5,6 +5,8 @@ import client/account.{
   LoggingIn, LoggingOut, RequestFailed, Unchecked,
 }
 import client/gallery.{type Gallery}
+import client/image_link
+import client/platform/clipboard
 import client/platform/location
 import client/platform/open_error.{type OpenError}
 import client/platform/player.{type PickedFile}
@@ -60,12 +62,21 @@ pub type Notice {
   Publishing
   FailedToPublish(gif: ExportedGif, error: PublishError)
   /// url は、発行した画像の URL
-  Published(gif: ExportedGif, url: String)
+  Published(gif: ExportedGif, url: String, copy: Copy)
   /// GitHub から、ログインできずに戻った
   ReturnedWithoutLogin(failure: LoginFailure)
   FailedToCheckLogin
   FailedToStartLogin
   FailedToLogOut
+}
+
+/// 公開した画像の Markdown をコピーした結果
+pub type Copy {
+  NotCopied
+  /// 結果を待っている
+  Copying
+  Copied
+  FailedToCopy
 }
 
 pub type Message {
@@ -94,6 +105,9 @@ pub type Message {
   PlayerFailedToExport
   UserClickedPublish
   ApiPublishedGif(gif: ExportedGif, url: String)
+  UserClickedCopy(markdown: String)
+  BrowserCopied
+  BrowserFailedToCopy
   /// gif は、もう一度押したときに送るもの
   ApiFailedToPublish(gif: ExportedGif, error: PublishError)
   GallerySentMessage(gallery.Message)
@@ -311,9 +325,20 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
         None -> #(model, effect.none())
       }
     ApiPublishedGif(gif:, url:) -> #(
-      Model(..model, notice: Some(Published(gif:, url:))),
+      Model(..model, notice: Some(Published(gif:, url:, copy: NotCopied))),
       effect.none(),
     )
+    UserClickedCopy(markdown:) -> #(
+      // もう一度コピーしても読み上げるように、前の結果を消す
+      change_copy(model, fn(_) { Copying }),
+      clipboard.copy(
+        markdown,
+        on_copied: BrowserCopied,
+        on_failed: BrowserFailedToCopy,
+      ),
+    )
+    BrowserCopied -> #(finish_copy(model, Copied), effect.none())
+    BrowserFailedToCopy -> #(finish_copy(model, FailedToCopy), effect.none())
     ApiFailedToPublish(gif:, error:) -> #(
       Model(..model, notice: Some(FailedToPublish(gif:, error:))),
       effect.none(),
@@ -354,6 +379,36 @@ fn notify(model: Model, notice: Notice) -> Model {
 // 答えを受け取る前に知らせが替わると、結果を知らせられないので、待つ間はほかの画像を開かない
 fn can_open(model: Model) -> Bool {
   model.account != LoggingOut && !is_publishing(model)
+}
+
+fn finish_copy(model: Model, result: Copy) -> Model {
+  use copy <- change_copy(model)
+  case copy {
+    Copying -> result
+    // 前に公開した画像の結果が、次の画像を公開した後に届いた
+    NotCopied | Copied | FailedToCopy -> copy
+  }
+}
+
+fn change_copy(model: Model, change: fn(Copy) -> Copy) -> Model {
+  case model.notice {
+    Some(Published(gif:, url:, copy:)) ->
+      Model(..model, notice: Some(Published(gif:, url:, copy: change(copy))))
+    // 結果が届く前に、ほかの知らせに替わった
+    Some(Opening(..))
+    | Some(FailedToOpen(..))
+    | Some(FailedToPlay)
+    | Some(Exporting)
+    | Some(Exported(..))
+    | Some(FailedToExport)
+    | Some(Publishing)
+    | Some(FailedToPublish(..))
+    | Some(ReturnedWithoutLogin(..))
+    | Some(FailedToCheckLogin)
+    | Some(FailedToStartLogin)
+    | Some(FailedToLogOut)
+    | None -> model
+  }
 }
 
 fn is_publishing(model: Model) -> Bool {
@@ -501,6 +556,11 @@ pub fn view(model: Model) -> Element(Message) {
         Some(notice) -> view_notice(notice, model.account)
       },
     ),
+    // 知らせと同じ所に入れると、コピーするたびに、URL から読み上げる
+    html.div(
+      [attribute.class("copy"), attribute.role("status")],
+      view_copy(model.notice),
+    ),
     case model.image {
       Some(Moving(animation:, index:, is_playing:, ..)) ->
         view_controls(animation, index, is_playing)
@@ -569,6 +629,31 @@ fn view_export(is_disabled is_disabled: Bool) -> Element(Message) {
   )
 }
 
+fn view_copy(notice: Option(Notice)) -> List(Element(Message)) {
+  case notice {
+    Some(Published(copy: Copied, ..)) -> [
+      text.view_detail("Markdown をコピーしました"),
+    ]
+    Some(Published(copy: FailedToCopy, url:, ..)) ->
+      image_link.view_uncopied(image_link.to_markdown(url, publish.phrase))
+    Some(Published(copy: NotCopied, ..))
+    | Some(Published(copy: Copying, ..))
+    | Some(Opening(..))
+    | Some(FailedToOpen(..))
+    | Some(FailedToPlay)
+    | Some(Exporting)
+    | Some(Exported(..))
+    | Some(FailedToExport)
+    | Some(Publishing)
+    | Some(FailedToPublish(..))
+    | Some(ReturnedWithoutLogin(..))
+    | Some(FailedToCheckLogin)
+    | Some(FailedToStartLogin)
+    | Some(FailedToLogOut)
+    | None -> []
+  }
+}
+
 fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
   case notice {
     Opening(name:) -> [
@@ -629,16 +714,28 @@ fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
         view_actions(gif, view_publish(is_disabled: !publish.can_retry(error))),
       ]
     }
-    Published(gif:, url:) -> [
-      view_message(
-        [
-          html.text("公開しました: "),
-          html.span([attribute.class("url")], [html.text(url)]),
-        ],
-        None,
-      ),
-      view_actions(gif, element.none()),
-    ]
+    Published(gif:, url:, copy: _) -> {
+      let markdown = image_link.to_markdown(url, publish.phrase)
+      [
+        view_message(
+          [
+            html.text("公開しました: "),
+            html.span([attribute.class("url")], [html.text(url)]),
+          ],
+          None,
+        ),
+        view_actions(
+          gif,
+          html.button(
+            [
+              attribute.type_("button"),
+              event.on_click(UserClickedCopy(markdown:)),
+            ],
+            [html.span([], text.view("Markdown をコピー"))],
+          ),
+        ),
+      ]
+    }
     FailedToExport -> [
       view_error(text.view("GIF を作成できませんでした"), Some("画像を選択し直してから、もう一度お試しください。")),
     ]

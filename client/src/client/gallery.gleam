@@ -1,9 +1,10 @@
 //// 本人が公開した画像の一覧。編集の画面に重ねて開く
 
+import client/image_link
 import client/platform/api.{type Answer, Answered, Unreachable}
+import client/platform/clipboard
 import client/platform/dialog
 import client/platform/focus
-import client/platform/image_origin
 import client/platform/local_time
 import client/platform/player
 import client/platform/scroll
@@ -33,6 +34,7 @@ pub type Gallery {
     images: List(PublishedImage),
     progress: Progress,
     deletion: Deletion,
+    copy: Copy,
   )
 }
 
@@ -56,6 +58,15 @@ pub type Deletion {
   FailedToDelete(id: ImageId, error: DeleteError)
   /// 画像は、もう一覧にない
   Finished(result: DeleteResult)
+}
+
+/// 最後に押した「コピー」の結果
+pub type Copy {
+  NotCopied
+  /// 結果を待っている
+  Copying(id: ImageId)
+  Copied(id: ImageId)
+  FailedToCopy(id: ImageId)
 }
 
 pub type DeleteResult {
@@ -99,7 +110,9 @@ pub type Picture {
   Linked(url: String)
   /// 運営者が止めた画像。URL を開いても、画像は出ない
   Stopped
-  /// 画像を読み込めなかったか、API の返した URL が、この画像の URL の形ではない
+  /// 画像を読み込めなかった。通信の失敗だけのこともある
+  Unloaded(url: String)
+  /// API の返した URL が、この画像の URL の形ではない
   Unavailable
 }
 
@@ -109,6 +122,10 @@ pub type Message {
   ApiLoadedPage(request: Int, page: Result(Page, LoadError))
   /// 画像がないか、つながらない
   BrowserFailedToLoadPicture(ImageId)
+  /// markdown は、コピーする文
+  UserClickedCopy(id: ImageId, markdown: String)
+  BrowserCopied(ImageId)
+  BrowserFailedToCopy(ImageId)
   UserClickedDelete(ImageId)
   UserCancelledDelete
   UserConfirmedDelete
@@ -129,6 +146,8 @@ const cancel_id = "cancel-delete"
 const result_id = "delete-result"
 
 const confirmation_id = "delete-confirmation"
+
+const uncopied_id = "uncopied"
 
 fn delete_button_id(id: ImageId) -> String {
   "delete-" <> image_id.to_string(id)
@@ -154,6 +173,7 @@ pub fn update(
           images: [],
           progress: Loading(after: None),
           deletion: NotDeleting,
+          copy: NotCopied,
         ),
         effect.batch([dialog.open(dialog_id), load(request, after: None)]),
       )
@@ -172,6 +192,7 @@ pub fn update(
               images: [],
               progress: Retrying(after: None),
               deletion: clear_deletion(gallery.deletion),
+              copy: NotCopied,
             ),
             after: None,
           )
@@ -215,7 +236,12 @@ pub fn update(
           let images = {
             use image <- list.map(images)
             case image.id == id {
-              True -> PublishedImage(..image, picture: Unavailable)
+              True ->
+                PublishedImage(..image, picture: case image.picture {
+                  Shown(url:) | Linked(url:) | Unloaded(url:) -> Unloaded(url:)
+                  Stopped -> Stopped
+                  Unavailable -> Unavailable
+                })
               False -> image
             }
           }
@@ -223,6 +249,23 @@ pub fn update(
         }
         Closed(..) -> #(gallery, effect.none())
       }
+    UserClickedCopy(id:, markdown:) ->
+      case gallery {
+        Open(..) as gallery -> #(
+          // 同じ画像をもう一度コピーしても読み上げるように、前の結果を消す
+          Open(..gallery, copy: Copying(id:)),
+          clipboard.copy(
+            markdown,
+            on_copied: BrowserCopied(id),
+            on_failed: BrowserFailedToCopy(id),
+          ),
+        )
+        Closed(..) -> #(gallery, effect.none())
+      }
+    BrowserCopied(id) -> finish_copy(gallery, id, Copied(id:), effect.none())
+    BrowserFailedToCopy(id) ->
+      // 一覧の下の端では、行の下に出す文が、画面の外になる
+      finish_copy(gallery, id, FailedToCopy(id:), scroll.show(uncopied_id))
     UserClickedDelete(id) ->
       case gallery {
         Open(deletion: NotDeleting, ..) as gallery
@@ -292,6 +335,22 @@ fn move_focus(after progress: Progress) -> Effect(Message) {
     | Retrying(after: Some(_))
     | Loaded(next: _)
     | FailedToLoad(..) -> focus.restore(to: list_id)
+  }
+}
+
+fn finish_copy(
+  gallery: Gallery,
+  id: ImageId,
+  copy: Copy,
+  effect: Effect(Message),
+) -> #(Gallery, Effect(Message)) {
+  case gallery {
+    Open(copy: Copying(id: target), ..) as gallery if target == id -> #(
+      Open(..gallery, copy:),
+      effect,
+    )
+    // 一覧を閉じたか、初めから読み直した後に届いた
+    Open(..) | Closed(..) -> #(gallery, effect.none())
   }
 }
 
@@ -406,7 +465,7 @@ fn image_decoder(reduces_motion: Bool) -> Decoder(PublishedImage) {
   use phrase <- decode.field("phrase", phrase_decoder())
   use seconds <- decode.field("published_at", decode.int)
   use is_stopped <- decode.field("is_stopped", decode.bool)
-  let picture = case is_stopped, url == image_url(id), reduces_motion {
+  let picture = case is_stopped, url == image_link.to_url(id), reduces_motion {
     True, _, _ -> Stopped
     False, False, _ -> Unavailable
     False, True, True -> Linked(url:)
@@ -414,10 +473,6 @@ fn image_decoder(reduces_motion: Bool) -> Decoder(PublishedImage) {
   }
   let published_at = local_time.format(seconds)
   decode.success(PublishedImage(id:, phrase:, published_at:, picture:))
-}
-
-fn image_url(id: ImageId) -> String {
-  image_origin.get() <> "/i/" <> image_id.to_string(id) <> ".gif"
 }
 
 fn id_decoder() -> Decoder(ImageId) {
@@ -470,7 +525,7 @@ pub fn view(gallery: Gallery) -> Element(Message) {
       },
       case gallery {
         Closed(..) -> element.none()
-        Open(last_request: _, images:, progress:, deletion:) ->
+        Open(last_request: _, images:, progress:, deletion:, copy:) ->
           // 中に押せるものがなくても、キーボードでスクロールできるようにする
           html.div(
             [
@@ -484,7 +539,10 @@ pub fn view(gallery: Gallery) -> Element(Message) {
               // 画像が消えても、ほかの行のフォーカスと画像を変えない
               keyed.ul([], {
                 use image <- list.map(images)
-                #(image_id.to_string(image.id), view_image(image, deletion))
+                #(
+                  image_id.to_string(image.id),
+                  view_image(image, deletion, copy),
+                )
               }),
               html.div([attribute.class("more")], [
                 html.div(
@@ -520,8 +578,25 @@ fn view_detail(detail: Option(String)) -> Element(Message) {
   }
 }
 
-fn view_image(image: PublishedImage, deletion: Deletion) -> Element(Message) {
+fn view_image(
+  image: PublishedImage,
+  deletion: Deletion,
+  copy: Copy,
+) -> Element(Message) {
   let PublishedImage(id:, phrase:, published_at:, picture:) = image
+  let confirmation = case deletion {
+    Confirming(id: target) if target == id ->
+      Some(view_confirmation(image, None))
+    Deleting(id: target) if target == id ->
+      Some(view_confirmation(image, Some(Waiting)))
+    FailedToDelete(id: target, error:) if target == id ->
+      Some(view_confirmation(image, Some(Failed(error:))))
+    NotDeleting
+    | Confirming(id: _)
+    | Deleting(id: _)
+    | FailedToDelete(..)
+    | Finished(result: _) -> None
+  }
   html.li([], [
     html.div([attribute.class("picture")], [
       case picture {
@@ -543,25 +618,42 @@ fn view_image(image: PublishedImage, deletion: Deletion) -> Element(Message) {
             [html.text("画像を表示")],
           )
         Stopped -> html.text("停止中")
-        Unavailable -> html.text("表示できません")
+        Unloaded(url: _) | Unavailable -> html.text("表示できません")
       },
     ]),
     html.div([attribute.class("about")], [
       html.p([], [html.text(phrase.to_text(phrase))]),
       html.p([attribute.class("meta")], [html.text(published_at)]),
+      html.div([attribute.role("status")], case copy {
+        Copied(id: target) if target == id -> [text.view_detail("コピーしました")]
+        NotCopied | Copying(id: _) | Copied(id: _) | FailedToCopy(id: _) -> []
+      }),
     ]),
-    case deletion {
-      Confirming(id: target) if target == id -> view_confirmation(image, None)
-      Deleting(id: target) if target == id ->
-        view_confirmation(image, Some(Waiting))
-      FailedToDelete(id: target, error:) if target == id ->
-        view_confirmation(image, Some(Failed(error:)))
-      NotDeleting
-      | Confirming(id: _)
-      | Deleting(id: _)
-      | FailedToDelete(..)
-      | Finished(result: _) -> view_delete_button(image, deletion)
+    html.div([attribute.class("tools")], [
+      view_copy_button(image),
+      case confirmation {
+        // 1 つの行に「削除」を 2 つ並べない
+        Some(_) -> element.none()
+        None -> view_delete_button(image, deletion)
+      },
+    ]),
+    case copy, markdown(image) {
+      FailedToCopy(id: target), Some(markdown) if target == id ->
+        html.div(
+          [
+            attribute.id(uncopied_id),
+            attribute.class("uncopied"),
+            attribute.role("alert"),
+          ],
+          image_link.view_uncopied(markdown),
+        )
+      NotCopied, _
+      | Copying(id: _), _
+      | Copied(id: _), _
+      | FailedToCopy(id: _), _
+      -> element.none()
     },
+    option.unwrap(confirmation, element.none()),
   ])
 }
 
@@ -595,6 +687,38 @@ fn on_first_click(message: Message) -> Attribute(Message) {
       False -> decode.failure(message, "1 回目のクリック")
     }
   })
+}
+
+// 停止中の画像は、貼り付けても出ないので、コピーさせない。
+// 読み込めなかった画像は、通信の失敗だけのこともあるので、コピーできるままにする
+fn markdown(image: PublishedImage) -> Option(String) {
+  case image.picture {
+    Shown(url:) | Linked(url:) | Unloaded(url:) ->
+      Some(image_link.to_markdown(url, image.phrase))
+    Stopped | Unavailable -> None
+  }
+}
+
+fn view_copy_button(image: PublishedImage) -> Element(Message) {
+  case markdown(image) {
+    Some(markdown) ->
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("link"),
+          attribute.aria_label(name_image(image) <> " の Markdown をコピー"),
+          on_first_click(UserClickedCopy(id: image.id, markdown:)),
+        ],
+        [
+          html.span([], [
+            // 狭い画面では、「コピー」だけにする
+            html.span([attribute.class("long")], [html.text("Markdown を")]),
+            html.text("コピー"),
+          ]),
+        ],
+      )
+    None -> element.none()
+  }
 }
 
 fn name_image(image: PublishedImage) -> String {

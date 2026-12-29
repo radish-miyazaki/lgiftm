@@ -1,12 +1,13 @@
 //// 画像から GIF を書き出し、発行する
 
+import client/image_link
 import client/platform/api.{type Answer, Answered, Unreachable}
 import client/platform/gif_file.{type GifFile}
 import client/platform/player
 import client/platform/random
 import client/text.{type Description, Description}
 import core/limit.{type GifSizeError}
-import core/phrase
+import core/phrase.{type Phrase}
 import core/publish_failure.{
   type PublishFailure, DailyLimitReached, Failed, InvalidGif, InvalidRequest,
   KeyUsed, NotAllowed, NotLoggedIn, Running, Stopped, TooLarge,
@@ -44,6 +45,10 @@ pub type PublishError {
   /// つながらないか、期待した応答ではない。発行できていることもある
   RequestFailed
 }
+
+/// サーバーに送り、Markdown にも入れる文言。
+/// 画像に描く文字は platform/caption.ts が決めるので、替えるときは両方を合わせる
+pub const phrase: Phrase = phrase.Lgtm
 
 /// delays は、コマの時間（1/100 秒）
 pub fn export(
@@ -87,7 +92,7 @@ pub fn publish(
   let query =
     uri.query_to_string([
       #("key", gif.request_key),
-      #("phrase", phrase.to_name(phrase.Lgtm)),
+      #("phrase", phrase.to_name(phrase)),
     ])
   use answer <- api.post_gif("/api/images?" <> query, gif.file)
   dispatch(case read(answer) {
@@ -104,7 +109,14 @@ fn read(answer: Answer) -> Result(String, PublishError) {
     |> result.replace_error(RequestFailed)
   }
   case answer {
-    Answered(status: 200, body:) -> parse(body, "url", decode.string)
+    Answered(status: 200, body:) -> {
+      use url <- result.try(parse(body, "url", decode.string))
+      // コピーして使うので、この環境の画像の URL だけを受け取る
+      case image_link.is_image_url(url) {
+        True -> Ok(url)
+        False -> Error(RequestFailed)
+      }
+    }
     Answered(status: _, body:) -> {
       use name <- result.try(parse(body, "error", decode.string))
       case publish_failure.from_name(name) {

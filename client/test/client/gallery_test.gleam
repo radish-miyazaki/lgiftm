@@ -3,19 +3,21 @@ import client/account.{
 }
 import client/gallery.{
   type Deletion, type Gallery, type PublishedImage, Accepted, ApiAnsweredDelete,
-  ApiLoadedPage, BrowserClosedDialog, BrowserFailedToLoadPicture, Closed,
-  Confirming, Deleted, Deleting, FailedToDelete, FailedToLoad, Finished, Linked,
-  Loaded, Loading, LoginExpired, NotConfirmed, NotDeleting, NotFound,
+  ApiLoadedPage, BrowserClosedDialog, BrowserCopied, BrowserFailedToCopy,
+  BrowserFailedToLoadPicture, Closed, Confirming, Copied, Copying, Deleted,
+  Deleting, FailedToCopy, FailedToDelete, FailedToLoad, Finished, Linked, Loaded,
+  Loading, LoginExpired, NotConfirmed, NotCopied, NotDeleting, NotFound,
   NotLoggedIn, Open, Page, PublishedImage, RequestFailed, Retrying, Shown,
-  Stopped, Unavailable, UserCancelledDelete, UserClickedDelete, UserClickedMore,
-  UserClickedOpen, UserConfirmedDelete, closed,
+  Stopped, Unavailable, Unloaded, UserCancelledDelete, UserClickedCopy,
+  UserClickedDelete, UserClickedMore, UserClickedOpen, UserConfirmedDelete,
+  closed,
 }
 import client/page
 import core/image_id
 import core/phrase
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/string
 import lustre
 import lustre/dev/query
@@ -76,6 +78,7 @@ pub fn pages_are_added_in_order_test() {
       images: [],
       progress: Loading(after: None),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   assert shows(gallery, "読み込んでいます")
   assert !shows(gallery, more)
@@ -89,6 +92,7 @@ pub fn pages_are_added_in_order_test() {
       images:,
       progress: Loaded(next: Some("1.b")),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   assert shows(gallery, more)
   assert shows(gallery, "Ship it!")
@@ -101,6 +105,7 @@ pub fn pages_are_added_in_order_test() {
       images:,
       progress: Loading(after: Some("1.b")),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   // 続けて押した 2 回目
   assert gallery.update(gallery, UserClickedMore) == #(gallery, effect.none())
@@ -114,6 +119,7 @@ pub fn pages_are_added_in_order_test() {
       images: [image("a"), image("b"), image("c")],
       progress: Loaded(next: None),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   assert !shows(gallery, more)
   let count = query.text("3\u{a0}枚を表示しています")
@@ -128,6 +134,7 @@ pub fn last_page_can_be_empty_test() {
       images:,
       progress: Loading(after: Some("1.a")),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
     |> send([ApiLoadedPage(request: 2, page: Ok(Page(images: [], next: None)))])
   assert gallery
@@ -136,6 +143,7 @@ pub fn last_page_can_be_empty_test() {
       images:,
       progress: Loaded(next: None),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   assert !shows(gallery, "公開した画像はまだありません")
 }
@@ -161,7 +169,13 @@ pub fn failure_keeps_images_and_can_be_retried_test() {
   ])
   use progress <- list.each([Loading(after:), Retrying(after:)])
   let gallery =
-    Open(last_request: 1, images:, progress:, deletion: NotDeleting)
+    Open(
+      last_request: 1,
+      images:,
+      progress:,
+      deletion: NotDeleting,
+      copy: NotCopied,
+    )
     |> send([ApiLoadedPage(request: 1, page: Error(error))])
   assert gallery
     == Open(
@@ -169,6 +183,7 @@ pub fn failure_keeps_images_and_can_be_retried_test() {
       images:,
       progress: FailedToLoad(after:, error:),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   let title = query.text(title)
   assert has(gallery, query.and(query.class("error"), title))
@@ -187,6 +202,7 @@ pub fn failure_keeps_images_and_can_be_retried_test() {
       images:,
       progress: Retrying(after:),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   // 押したボタンを残したまま、続けて押せないようにする
   assert has(
@@ -201,6 +217,7 @@ pub fn failure_keeps_images_and_can_be_retried_test() {
       images: list.append(images, [image("b")]),
       progress: Loaded(next: None),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
 }
 
@@ -211,21 +228,28 @@ pub fn unloaded_picture_is_explained_test() {
       images: [image("a"), image("b")],
       progress: Loaded(next: None),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   let failed = send(gallery, [BrowserFailedToLoadPicture(image("a").id)])
-  let picture = Unavailable
+  let picture = Unloaded(url:)
   assert failed
     == Open(
       last_request: 1,
       images: [PublishedImage(..image("a"), picture:), image("b")],
       progress: Loaded(next: None),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   assert shows(failed, "表示できません")
   assert !shows(gallery, "表示できません")
   // 閉じた後に届く
   let failed = BrowserFailedToLoadPicture(image("a").id)
   assert gallery.update(closed, failed) == #(closed, effect.none())
+  // URL の形が違うか、停止中なら、コピーできるようにしない
+  use picture <- list.each([Stopped, Unavailable])
+  let images = [PublishedImage(..image("a"), picture:)]
+  let gallery = Open(..gallery, images:)
+  assert gallery.update(gallery, failed) == #(gallery, effect.none())
 }
 
 pub fn answer_to_previous_request_is_ignored_test() {
@@ -248,6 +272,7 @@ pub fn picture_is_requested_only_when_shown_test() {
     #(Shown(url:), True, False, False),
     #(Linked(url:), False, True, False),
     #(Stopped, False, False, True),
+    #(Unloaded(url:), False, False, False),
     #(Unavailable, False, False, False),
   ])
   let images = [PublishedImage(..image("a"), picture:)]
@@ -257,6 +282,7 @@ pub fn picture_is_requested_only_when_shown_test() {
       images:,
       progress: Loaded(next: None),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   assert has(gallery, query.attribute("src", url)) == has_image
   assert has(gallery, query.attribute("href", url)) == has_link
@@ -267,7 +293,8 @@ pub fn picture_is_requested_only_when_shown_test() {
     |> query.and(query.attribute("loading", "lazy"))
   assert has(gallery, image) == has_image
   assert has(gallery, query.tag("img")) == has_image
-  assert shows(gallery, "表示できません") == { picture == Unavailable }
+  assert shows(gallery, "表示できません")
+    == { picture == Unavailable || picture == Unloaded(url:) }
   // 見えている文も名前に入れ、編集の画面が消えないように、別のタブで開く
   let link =
     query.tag("a")
@@ -293,8 +320,12 @@ pub fn status_is_read_aloud_test() {
       images: [image("a")],
       progress:,
       deletion: NotDeleting,
+      copy: NotCopied,
     )
-  let status = query.element(query.attribute("role", "status"))
+  // 行にも、コピーの結果を読み上げる所がある
+  let status =
+    query.element(query.class("more"))
+    |> query.descendant(query.attribute("role", "status"))
   let assert Ok(status) = query.find(gallery.view(gallery), status)
   assert query.has(status, query.text(text))
 }
@@ -307,6 +338,7 @@ pub fn dialog_remains_after_closing_test() {
       images:,
       progress: Loaded(next: None),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
     |> send([BrowserClosedDialog])
   assert gallery == Closed(last_request: 1)
@@ -334,6 +366,7 @@ pub fn other_operations_continue_behind_gallery_test() {
       images: [],
       progress: Loading(after: None),
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   assert opened == page.Model(..model, gallery:)
 }
@@ -342,7 +375,13 @@ const question = "この画像を削除しますか？"
 
 fn open_with(deletion: Deletion) -> Gallery {
   let images = [image("a"), image("b"), image("c")]
-  Open(last_request: 1, images:, progress: Loaded(next: Some("1.c")), deletion:)
+  Open(
+    last_request: 1,
+    images:,
+    progress: Loaded(next: Some("1.c")),
+    deletion:,
+    copy: NotCopied,
+  )
 }
 
 pub fn deletion_is_confirmed_first_test() {
@@ -398,6 +437,7 @@ pub fn deleted_image_is_removed_test() {
       images:,
       progress: Loaded(next: Some("1.c")),
       deletion: Finished(result),
+      copy: NotCopied,
     )
   assert shows(gallery, title)
   assert shows(gallery, detail)
@@ -449,6 +489,7 @@ pub fn late_deletion_answer_does_not_change_other_deletion_test() {
       images:,
       progress: Loaded(next: Some("1.c")),
       deletion:,
+      copy: NotCopied,
     )
   use result <- list.each([Ok(Deleted), Error(NotConfirmed)])
   assert gallery.update(closed, ApiAnsweredDelete(b, result))
@@ -468,6 +509,7 @@ pub fn list_requested_before_deletion_is_read_again_test() {
       images: [image("a")],
       progress:,
       deletion: NotDeleting,
+      copy: NotCopied,
     )
     |> send([ApiAnsweredDelete(id, Ok(Deleted))])
   assert gallery
@@ -476,6 +518,7 @@ pub fn list_requested_before_deletion_is_read_again_test() {
       images: [image("a")],
       progress:,
       deletion: NotDeleting,
+      copy: NotCopied,
     )
   let page = Ok(Page(images: [image("b")], next: None))
   assert gallery.update(gallery, ApiLoadedPage(request: 1, page:))
@@ -576,21 +619,150 @@ pub fn reading_from_start_clears_previous_confirmation_test() {
   ])
   let failed = fn(error) {
     let progress = FailedToLoad(after: Some("1.c"), error:)
-    Open(last_request: 1, images: [image("b")], progress:, deletion:)
+    Open(
+      last_request: 1,
+      images: [image("b")],
+      progress:,
+      deletion:,
+      copy: Copied(id),
+    )
   }
   let progress = Retrying(after: None)
   assert send(failed(NotLoggedIn), [UserClickedMore])
-    == Open(last_request: 2, images: [], progress:, deletion: expected)
+    == Open(
+      last_request: 2,
+      images: [],
+      progress:,
+      deletion: expected,
+      copy: NotCopied,
+    )
   // 続きを読み直すだけなら、画像と一緒に残す
   let progress = Retrying(after: Some("1.c"))
   let images = [image("b")]
   assert send(failed(RequestFailed), [UserClickedMore])
-    == Open(last_request: 2, images:, progress:, deletion:)
+    == Open(last_request: 2, images:, progress:, deletion:, copy: Copied(id))
+}
+
+pub fn copy_result_is_shown_on_its_row_test() {
+  let #(a, b) = #(image("a").id, image("b").id)
+  let markdown = "![Ship it!](" <> url <> ")"
+  let images = [image("a"), image("b")]
+  let open = fn(copy) {
+    Open(
+      last_request: 1,
+      images:,
+      progress: Loaded(next: None),
+      deletion: NotDeleting,
+      copy:,
+    )
+  }
+  let in_rows = fn(gallery, selector) {
+    query.find_all(gallery.view(gallery), query.element(query.tag("li")))
+    |> list.map(query.has(_, selector))
+  }
+  let label = query.aria("label", "2026/12/29 9:05 の Ship it! の Markdown をコピー")
+  assert in_rows(open(NotCopied), label) == [True, True]
+  // 結果を読み上げられるように、コピーする前から置いておく
+  let status = query.attribute("role", "status")
+  assert in_rows(open(NotCopied), status) == [True, True]
+
+  let copying = send(open(NotCopied), [UserClickedCopy(id: b, markdown:)])
+  assert copying == open(Copying(b))
+  let copied = send(copying, [BrowserCopied(b)])
+  assert copied == open(Copied(b))
+  assert in_rows(copied, query.text("コピーしました")) == [False, True]
+  // もう一度押すと、前の結果を消してからコピーする
+  assert send(copied, [UserClickedCopy(id: b, markdown:)]) == copying
+  assert in_rows(copying, query.text("コピーしました")) == [False, False]
+
+  // コピーできなければ、選んでコピーできるように出す
+  let failed = send(copying, [BrowserFailedToCopy(b)])
+  assert failed == open(FailedToCopy(b))
+  assert in_rows(failed, query.text("コピーできませんでした")) == [False, True]
+  assert in_rows(failed, query.and(query.class("url"), query.text(markdown)))
+    == [False, True]
+  assert in_rows(failed, query.attribute("role", "alert")) == [False, True]
+  assert !shows(failed, "コピーしました")
+
+  assert gallery.update(closed, UserClickedCopy(id: a, markdown:))
+    == #(closed, effect.none())
+  // 待っていない結果は、捨てる
+  use late <- list.each([BrowserCopied(a), BrowserFailedToCopy(a)])
+  use gallery <- list.each([
+    closed,
+    open(NotCopied),
+    copying,
+    copied,
+    failed,
+    open(Copied(a)),
+    open(FailedToCopy(a)),
+  ])
+  assert gallery.update(gallery, late) == #(gallery, effect.none())
+}
+
+pub fn stopped_image_cannot_be_copied_test() {
+  use #(picture, expected) <- list.each([
+    #(Shown(url:), True),
+    #(Linked(url:), True),
+    // 通信の失敗だけのこともある
+    #(Unloaded(url:), True),
+    #(Stopped, False),
+    #(Unavailable, False),
+  ])
+  let gallery =
+    Open(
+      last_request: 1,
+      images: [PublishedImage(..image("a"), picture:)],
+      progress: Loaded(next: None),
+      deletion: NotDeleting,
+      copy: NotCopied,
+    )
+  let label = "2026/12/29 9:05 の Ship it! の Markdown をコピー"
+  assert has(gallery, query.aria("label", label)) == expected
+}
+
+// その名前のボタンを押したときに送るメッセージ
+fn click(gallery: Gallery, label: String) -> Option(gallery.Message) {
+  lustre.application(
+    init: fn(_) { #(None, effect.none()) },
+    update: fn(_, message) { #(Some(message), effect.none()) },
+    view: fn(_) { gallery.view(gallery) },
+  )
+  |> simulate.start(Nil)
+  |> simulate.click(on: query.element(query.aria("label", label)))
+  |> simulate.model
+}
+
+pub fn row_buttons_send_their_image_test() {
+  let id = image("b").id
+  let images = [
+    PublishedImage(..image("a"), published_at: "2026/12/30 9:05"),
+    image("b"),
+  ]
+  let markdown = "![Ship it!](" <> url <> ")"
+  use #(deletion, label, message) <- list.each([
+    #(NotDeleting, " の Markdown をコピー", UserClickedCopy(id:, markdown:)),
+    #(Confirming(id), " の Markdown をコピー", UserClickedCopy(id:, markdown:)),
+    #(NotDeleting, " を削除", UserClickedDelete(id)),
+    #(Confirming(id), " の削除をキャンセル", UserCancelledDelete),
+    #(Confirming(id), " の削除を確定", UserConfirmedDelete),
+  ])
+  let gallery =
+    Open(
+      last_request: 1,
+      images:,
+      progress: Loaded(next: None),
+      deletion:,
+      copy: NotCopied,
+    )
+  assert click(gallery, "2026/12/29 9:05 の Ship it!" <> label) == Some(message)
 }
 
 pub fn second_click_of_double_click_is_ignored_test() {
   let id = image("b").id
+  let markdown = "![Ship it!](" <> url <> ")"
   use #(deletion, label, message) <- list.each([
+    #(NotDeleting, " の Markdown をコピー", UserClickedCopy(id:, markdown:)),
     #(NotDeleting, " を削除", UserClickedDelete(id)),
     #(Confirming(id), " の削除をキャンセル", UserCancelledDelete),
     #(Confirming(id), " の削除を確定", UserConfirmedDelete),
@@ -600,7 +772,8 @@ pub fn second_click_of_double_click_is_ignored_test() {
     image("b"),
   ]
   let progress = Loaded(next: None)
-  let gallery = Open(last_request: 1, images:, progress:, deletion:)
+  let gallery =
+    Open(last_request: 1, images:, progress:, deletion:, copy: NotCopied)
   use #(count, expected) <- list.each([
     // キーボードで押したとき
     #(0, Some(message)),

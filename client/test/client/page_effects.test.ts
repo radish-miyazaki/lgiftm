@@ -11,14 +11,17 @@ import {
   app,
   Message$ApiCheckedAccount,
   Message$ApiEndedSession,
+  Message$ApiPublishedGif,
   Message$GallerySentMessage,
   Message$UserCancelledExporting,
   Message$UserCancelledOpening,
+  Message$UserClickedCopy,
   Message$UserClickedExport,
   Message$UserClickedLogout,
   Message$UserClickedPlay,
   type Message$,
 } from "../../build/dev/javascript/client/client/page.mjs";
+import { ExportedGif$ExportedGif } from "../../build/dev/javascript/client/client/publish.mjs";
 import { max_file_bytes } from "../../build/dev/javascript/client/client/source.mjs";
 import { Result$Ok, Result$Ok$0 } from "../../build/dev/javascript/client/gleam.mjs";
 import { dispatch, send, start_server_component } from "../../build/dev/javascript/lustre/lustre.mjs";
@@ -254,4 +257,17 @@ test("中止するか、別の画像を選ぶと、書き出しをやめる", as
   // 大きすぎるファイルを選んでも、書き出しをやめる
   await drop(max_file_bytes + 1);
   assert.equal(workers.at(-1)!.isTerminated, true);
+});
+
+test("公開した画像の Markdown をコピーし、できたかを知らせる", async () => {
+  const { act, lastUpdate } = await start();
+  const written: string[] = [];
+  const clipboard = { writeText: async (text: string) => void written.push(text) };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard } });
+  await act(Message$ApiPublishedGif(ExportedGif$ExportedGif(new Blob(), "blob:a", 1, 1, "a"), "https://img.example/a"));
+  Object.assign(globalThis, { requestAnimationFrame: queueMicrotask });
+  await act(Message$UserClickedCopy("![LGTM](a)"));
+  await advance(0);
+  assert.deepEqual(written, ["![LGTM](a)"]);
+  assert.match(lastUpdate(), /コピーしました/);
 });

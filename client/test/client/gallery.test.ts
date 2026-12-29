@@ -7,6 +7,7 @@ import {
   type Gallery$,
   type Message$,
   Message$UserCancelledDelete,
+  Message$UserClickedCopy,
   Message$UserClickedDelete,
   Message$UserClickedMore,
   Message$UserClickedOpen,
@@ -60,6 +61,7 @@ function start(context: TestContext, answers: (() => Response | Promise<Response
     // フォーカスのあった要素が、いつも消えたことにする
     document: { body, activeElement: body, getElementById: (id: string) => new HTMLDialogElement(id) },
   });
+  Object.assign(globalThis, { requestAnimationFrame: queueMicrotask });
   Object.assign(globalThis, { matchMedia: () => ({ matches: reducesMotion }) });
   context.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
     requests.push(`${init.method} ${path}`);
@@ -271,4 +273,28 @@ test("続きを読む間に削除したら、同じ位置から読み直す", as
   const more = "GET /api/images?after=1.b";
   assert.deepEqual(requests, ["GET /api/images", more, `DELETE /api/images/${"a".repeat(26)}`, more]);
   assert.ok(html().includes("読み込んでいます"));
+});
+
+test("押した画像の Markdown をコピーし、できたかを知らせる", async (t) => {
+  const { moves, act, html } = start(t, [() => Response.json({ images: [row("a"), row("b")], next: null })]);
+  const written: string[] = [];
+  const answers = [() => Promise.resolve(), () => Promise.reject(new Error("許可がない"))];
+  const clipboard = {
+    writeText(text: string) {
+      written.push(text);
+      return (answers.shift() ?? assert.fail)();
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard } });
+  await act(Message$UserClickedOpen());
+  await act(Message$UserClickedCopy(toId("b"), "![LGTM](b)"));
+  assert.deepEqual(written, ["![LGTM](b)"]);
+  assert.ok(html().includes("コピーしました"));
+  moves.length = 0;
+  await act(Message$UserClickedCopy(toId("b"), "![LGTM](b)"));
+  assert.ok(html().includes("コピーできませんでした"));
+  assert.ok(!html().includes("コピーしました"));
+  // 一覧の下の端でも見えるように、フォーカスはボタンに残したまま、代わりの文を見せる
+  assert.deepEqual(moves, ["show uncopied"]);
+  assert.ok(html().includes('id="uncopied"'));
 });
