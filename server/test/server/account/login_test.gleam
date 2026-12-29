@@ -1,5 +1,5 @@
 import server/account/login.{
-  Callback, Cancelled, Failed, NotInvited, NotStarted, Refused,
+  Callback, Cancelled, Failed, NotInvited, NotStarted, Refused, TooManyTries,
 }
 
 pub fn started_login_test() {
@@ -44,5 +44,6 @@ pub fn destination_test() {
   assert login.destination(Error(Refused(reason: "https://evil.example")))
     == "/?login=failed"
   assert login.destination(Error(Failed)) == "/?login=failed"
+  assert login.destination(Error(TooManyTries)) == "/?login=too-many-tries"
   assert login.destination(Error(NotInvited)) == "/?login=not-invited"
 }

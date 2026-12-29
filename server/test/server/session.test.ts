@@ -2,14 +2,14 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { inspect } from "node:util";
-import type { Database } from "../../build/dev/javascript/server/server/platform/d1.ts";
-import { finishLogin, findAccount, isFromScreen, logOut, startLogin } from "./session.ts";
+import { Option$isSome, Option$Some$0 } from "../../build/dev/javascript/gleam_stdlib/gleam/option.mjs";
+import { find } from "../../build/dev/javascript/server/server/account/session.mjs";
+import worker from "../../build/dev/javascript/server/server/api_worker.ts";
+import { BROKEN_DATABASE, createEnv, ORIGIN, REDIRECT_URI } from "./api_env.ts";
 import { backend, migrate } from "./backend.ts";
 import { FakeGitHub } from "./fake_github.ts";
+import { unwrap } from "./result.ts";
 
-const ORIGIN = "https://screen.example";
-const APP = { origin: ORIGIN, clientId: "client-id", clientSecret: "client-secret" };
-const REDIRECT_URI = `${ORIGIN}/api/auth/callback`;
 const NOW = Date.UTC(2026, 0, 31) / 1000;
 const DAY = 24 * 60 * 60;
 // ALLOWED は発行できる。FORMER は、発行した画像はあるが、もう発行できない
@@ -20,6 +20,8 @@ const UNINVITED = 9;
 const TOKEN_URL = "https://github.com/login/oauth/access_token";
 const USER_URL = "https://api.github.com/user";
 
+// Cloudflare が付ける、送り元のアドレス
+const ADDRESS = { "cf-connecting-ip": "192.0.2.1" };
 // 画面のスクリプトが送る要求のヘッダー
 const SCREEN_HEADERS = { origin: ORIGIN, "content-type": "application/json" };
 // ほかのサイトか、画像のホストから送られる要求のヘッダー
@@ -57,38 +59,64 @@ class Browser {
   }
 }
 
-async function create() {
+// fetch と時計を差し替えて、API の Worker に要求を送る
+async function create(context: TestContext) {
   const database = await backend.connect();
   await migrate(database);
   const exec = async (sql: string) => (await database.batch([database.prepare(sql)]))[0]!.results;
   await exec(`INSERT INTO accounts (id, is_allowed) VALUES (${ALLOWED}, 1), (${FORMER}, 0), (${UNINVITED}, 0)`);
-  const github = new FakeGitHub({ clientId: APP.clientId, clientSecret: APP.clientSecret, redirectUri: REDIRECT_URI });
+  const env = createEnv(database);
+  const github = new FakeGitHub({
+    clientId: env.GITHUB_CLIENT_ID,
+    clientSecret: env.GITHUB_CLIENT_SECRET,
+    redirectUri: REDIRECT_URI,
+  });
+  context.mock.method(globalThis, "fetch", github.fetch);
 
+  const send = async (request: Request, now = NOW) => {
+    // 1 秒に足りない分は、切り捨てられる
+    const { mock } = context.mock.method(Date, "now", () => now * 1000 + 999);
+    const response = await worker.fetch(request, env);
+    mock.restore();
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    return response;
+  };
   const start = async (browser: Browser) => {
     const request = browser.request(`${ORIGIN}/api/auth/login`, { method: "POST", headers: SCREEN_HEADERS });
-    const response = browser.receive(await startLogin(request, APP));
+    const response = browser.receive(await send(request));
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("cache-control"), "no-store");
     const { url } = Object(await response.json());
     return String(url);
   };
-  const finish = async (browser: Browser, url: URL, now = NOW) => {
-    const context = { app: APP, database, fetcher: github.fetch, now };
-    const response = browser.receive(await finishLogin(browser.request(url), context));
+  const finish = async (browser: Browser, url: URL, now?: number, headers: Record<string, string> = ADDRESS) => {
+    const response = browser.receive(await send(browser.request(url, { headers }), now));
     assert.equal(response.status, 302);
-    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(await response.text(), "");
     return response.headers.get("location");
   };
   return {
-    database,
+    env,
     exec,
     github,
+    send,
     start,
     finish,
     logIn: async (browser: Browser, accountId: number, now?: number) =>
       finish(browser, github.authorize(await start(browser), accountId), now),
-    find: (browser: Browser, now = NOW) => findAccount(browser.request(ORIGIN), database, now),
-    countSessions: async () => (await exec("SELECT hash FROM sessions")).length,
+    isLoggedIn: async (browser: Browser, now?: number): Promise<unknown> => {
+      const response = await send(browser.request(`${ORIGIN}/api/auth/session`), now);
+      assert.equal(response.status, 200);
+      const body = Object(await response.json());
+      // アカウントの ID など、ほかの値は返さない
+      assert.deepEqual(Object.keys(body), ["is_logged_in"]);
+      return body.is_logged_in;
+    },
+    // 応答には ID が出ないので、直接読む
+    findAccount: async (browser: Browser) => {
+      const account = unwrap(await find(database, browser.request(ORIGIN), NOW));
+      return Option$isSome(account) ? Option$Some$0(account) : undefined;
+    },
+    listSessions: async () => (await exec("SELECT account_id FROM sessions")).map((row) => Object(row).account_id),
   };
 }
 
@@ -98,14 +126,15 @@ function captureLog(context: TestContext): () => string[] {
   return () => mock.calls.map(({ arguments: values }) => values.map((value) => inspect(value)).join(" "));
 }
 
-test("ログインしたアカウントを、Cookie で見分ける", async () => {
-  const { logIn, find, exec, github } = await create();
+test("ログインしたアカウントを、Cookie で見分ける", async (context) => {
+  const { logIn, isLoggedIn, listSessions, exec, github } = await create(context);
   const browser = new Browser();
-  assert.equal(await find(browser), undefined);
+  assert.equal(await isLoggedIn(browser), false);
   assert.equal(await logIn(browser, ALLOWED), `${ORIGIN}/`);
   assert.deepEqual([...browser.cookies.keys()], ["__Host-session"]);
-  assert.equal(await find(browser), ALLOWED);
-  assert.equal(await find(new Browser()), undefined);
+  assert.equal(await isLoggedIn(browser), true);
+  assert.equal(await isLoggedIn(new Browser()), false);
+  assert.deepEqual(await listSessions(), [ALLOWED]);
 
   // D1 には、Cookie の値も token も入れない
   const stored = JSON.stringify(await exec("SELECT * FROM sessions"));
@@ -114,16 +143,27 @@ test("ログインしたアカウントを、Cookie で見分ける", async () =
   for (const secret of secrets) assert.ok(!stored.includes(secret));
 });
 
-test("期限つきの token が返っても、ログインできる", async () => {
-  const { logIn, find, github } = await create();
+test("2 つのブラウザで別のアカウントにログインすると、それぞれの ID を返す", async (context) => {
+  const { logIn, findAccount, exec } = await create(context);
+  await exec(`UPDATE accounts SET is_allowed = 1 WHERE id = ${FORMER}`);
+  const [browser, other] = [new Browser(), new Browser()];
+  await logIn(browser, ALLOWED);
+  await logIn(other, FORMER);
+  assert.equal(await findAccount(browser), ALLOWED);
+  assert.equal(await findAccount(other), FORMER);
+  assert.equal(await findAccount(new Browser()), undefined);
+});
+
+test("期限つきの token が返っても、ログインできる", async (context) => {
+  const { logIn, isLoggedIn, github } = await create(context);
   github.tokenFields = { expires_in: 28800, refresh_token: "ghr_refresh", refresh_token_expires_in: 15897600 };
   const browser = new Browser();
   assert.equal(await logIn(browser, ALLOWED), `${ORIGIN}/`);
-  assert.equal(await find(browser), ALLOWED);
+  assert.equal(await isLoggedIn(browser), true);
 });
 
-test("ログインの値は、毎回変わり、10 分で切れる", async () => {
-  const { start } = await create();
+test("ログインの値は、毎回変わり、10 分で切れる", async (context) => {
+  const { start } = await create(context);
   const [first, second] = [new Browser(), new Browser()];
   const url = await start(first);
   await start(second);
@@ -137,26 +177,31 @@ test("ログインの値は、毎回変わり、10 分で切れる", async () =>
   assert.ok(url.includes(state) && !url.includes(verifier));
 });
 
-test("ほかのサイトからは、ログインを始められない", async () => {
-  for (const headers of FOREIGN_HEADERS) {
-    const response = await startLogin(new Request(`${ORIGIN}/api/auth/login`, { method: "POST", headers }), APP);
+test("ほかのサイトからは、ログインを始められない", async (context) => {
+  const { send } = await create(context);
+  // 画面と 1 文字でも違う Origin も断る
+  const origins = [`${ORIGIN}/`, `${ORIGIN}:8443`, `${ORIGIN}.evil.example`, "http://screen.example", ""];
+  for (const headers of [...FOREIGN_HEADERS, ...origins.map((origin) => ({ ...SCREEN_HEADERS, origin }))]) {
+    const response = await send(new Request(`${ORIGIN}/api/auth/login`, { method: "POST", headers }));
     assert.equal(response.status, 403);
     assert.deepEqual(response.headers.getSetCookie(), []);
     assert.equal(await response.text(), "");
   }
 });
 
-test("このブラウザで始めたログインでなければ、GitHub に問い合わせずに断る", async () => {
-  const { start, finish, find, github } = await create();
+test("このブラウザで始めたログインでなければ、GitHub に問い合わせずに断る", async (context) => {
+  const { start, finish, isLoggedIn, github } = await create(context);
   const url = github.authorize(await start(new Browser()), ALLOWED);
   const missing = new URL(url);
   missing.searchParams.delete("state");
-  for (const cookie of [undefined, "", ".", ".verifier"]) {
+  // 最後の 2 つは、state は同じで、verifier がない
+  const state = url.searchParams.get("state") ?? "";
+  for (const cookie of [undefined, "", ".", ".verifier", state, `${state}.`]) {
     const browser = new Browser();
     if (cookie !== undefined) browser.cookies.set("__Host-login", cookie);
     assert.equal(await finish(browser, url), `${ORIGIN}/?login=not-started`, cookie);
     assert.equal(await finish(browser, missing), `${ORIGIN}/?login=not-started`, cookie);
-    assert.equal(await find(browser), undefined, cookie);
+    assert.equal(await isLoggedIn(browser), false, cookie);
   }
 
   // このブラウザで進めているログインは、ほかのログインから戻った後も続けられる
@@ -169,7 +214,7 @@ test("このブラウザで始めたログインでなければ、GitHub に問�
 });
 
 test("同じ code と state では、もう一度ログインできない", async (context) => {
-  const { start, finish, github, countSessions } = await create();
+  const { start, finish, github, listSessions } = await create(context);
   captureLog(context);
   const browser = new Browser();
   const url = github.authorize(await start(browser), ALLOWED);
@@ -181,35 +226,37 @@ test("同じ code と state では、もう一度ログインできない", asyn
   const copied = new Browser();
   copied.cookies.set("__Host-login", login);
   assert.equal(await finish(copied, url), `${ORIGIN}/?login=failed`);
-  assert.equal(await countSessions(), 1);
+  assert.deepEqual(await listSessions(), [ALLOWED]);
 });
 
 test("別のログインの code を混ぜると、GitHub が断る", async (context) => {
-  const { start, finish, find, github } = await create();
+  const { start, finish, isLoggedIn, github } = await create(context);
   captureLog(context);
   const code = github.authorize(await start(new Browser()), ALLOWED).searchParams.get("code") ?? "";
   const browser = new Browser();
   const url = github.authorize(await start(browser), ALLOWED);
   url.searchParams.set("code", code);
   assert.equal(await finish(browser, url), `${ORIGIN}/?login=failed`);
-  assert.equal(await find(browser), undefined);
+  assert.equal(await isLoggedIn(browser), false);
 });
 
-test("取り消すと、前のセッションのまま画面に戻る", async () => {
-  const { logIn, start, finish, find, github } = await create();
+test("取り消すと、前のセッションのまま画面に戻る", async (context) => {
+  const { logIn, start, finish, isLoggedIn, github } = await create(context);
   const browser = new Browser();
   await logIn(browser, ALLOWED);
   assert.equal(await finish(browser, github.deny(await start(browser))), `${ORIGIN}/?login=cancelled`);
   assert.deepEqual([...browser.cookies.keys()], ["__Host-session"]);
-  assert.equal(await find(browser), ALLOWED);
+  assert.equal(await isLoggedIn(browser), true);
 });
 
 test("GitHub が断って戻した理由だけを、100 文字までログに書く", async (context) => {
-  const { start, finish, github } = await create();
+  const { start, finish, github } = await create(context);
   const log = captureLog(context);
   for (const [error, expected] of [
     ["redirect_uri_mismatch", "redirect_uri_mismatch"],
     ["a".repeat(101), "a".repeat(100)],
+    // 改行を \n に直して書く。inspect が、\ を \\ にする
+    ["a\nb", "a\\\\nb"],
     // error も code もないとき
     ["", ""],
   ] as const) {
@@ -223,15 +270,15 @@ test("GitHub が断って戻した理由だけを、100 文字までログに書
     assert.equal(await finish(browser, url), `${ORIGIN}/?login=failed`);
     assert.equal(browser.cookies.size, 0);
     const text = log().at(-1) ?? "";
-    assert.ok(text.endsWith(` '${expected}'`), text);
+    assert.ok(text.endsWith(` '"${expected}"'`), text);
     for (const secret of [...secrets, "description-text", ORIGIN]) assert.ok(secret && !text.includes(secret));
   }
-  assert.equal(log().length, 3);
+  assert.equal(log().length, 4);
   assert.equal(github.requests, 0);
 });
 
-test("ログインの後に開く画面は、URL の引数で変えられない", async () => {
-  const { start, finish, github } = await create();
+test("ログインの後に開く画面は、URL の引数で変えられない", async (context) => {
+  const { start, finish, github } = await create(context);
   const browser = new Browser();
   const url = github.authorize(await start(browser), ALLOWED);
   for (const name of ["redirect_uri", "return_to", "next", "login"]) url.searchParams.set(name, "https://evil.example");
@@ -239,7 +286,7 @@ test("ログインの後に開く画面は、URL の引数で変えられない"
 });
 
 test("GitHub の応答がおかしければ断り、token をログに出さない", async (context) => {
-  const { start, finish, find, github } = await create();
+  const { start, finish, isLoggedIn, github } = await create(context);
   const log = captureLog(context);
   const replies: [string, () => Response][] = [
     [TOKEN_URL, () => new Response("gho_secret")],
@@ -259,7 +306,7 @@ test("GitHub の応答がおかしければ断り、token をログに出さな�
     const callback = github.authorize(await start(browser), ALLOWED);
     assert.equal(await finish(browser, callback), `${ORIGIN}/?login=failed`, String(index));
     assert.equal(browser.cookies.size, 0, String(index));
-    assert.equal(await find(browser), undefined, String(index));
+    assert.equal(await isLoggedIn(browser), false, String(index));
     assert.equal(log().length, index + 1);
   }
   const text = log().join("\n");
@@ -271,26 +318,57 @@ test("GitHub の応答がおかしければ断り、token をログに出さな�
 });
 
 test("D1 が失敗したら、セッションの Cookie を渡さない", async (context) => {
-  const { start, github } = await create();
+  const { env, start, finish, github } = await create(context);
   const log = captureLog(context);
   const browser = new Browser();
   const callback = github.authorize(await start(browser), ALLOWED);
-  const fail = () => assert.fail("D1 につながらない");
-  const database: Database = { prepare: () => ({ bind: fail }), batch: fail };
-  const response = await finishLogin(browser.request(callback), {
-    app: APP,
-    database,
-    fetcher: github.fetch,
-    now: NOW,
-  });
-  assert.equal(response.headers.get("location"), `${ORIGIN}/?login=failed`);
-  browser.receive(response);
+  env.DATABASE = BROKEN_DATABASE;
+  assert.equal(await finish(browser, callback), `${ORIGIN}/?login=failed`);
   assert.equal(browser.cookies.size, 0);
-  assert.match(log().join("\n"), /D1 につながらない/);
+  assert.deepEqual(log(), ["'ログインできない' 'Error: D1 につながらない'"]);
 });
 
-test("招待していない人には、セッションを作らない", async () => {
-  const { logIn, find, countSessions, exec } = await create();
+test("GitHub に問い合わせる直前に、ネットワークごとに回数を数える", async (context) => {
+  const { env, start, finish, isLoggedIn, github } = await create(context);
+  const log = captureLog(context);
+  const keys: string[] = [];
+  let limit = async () => ({ success: true });
+  env.LOGIN_LIMITER = { limit: ({ key }) => (keys.push(key), limit()) };
+  const from = (address: string) => ({ "cf-connecting-ip": address });
+
+  // 始めただけのとき、取り消したとき、ほかのブラウザで始めたときは、数えない
+  const browser = new Browser();
+  await finish(browser, github.deny(await start(browser)), NOW, from("192.0.2.1"));
+  const url = github.authorize(await start(browser), ALLOWED);
+  await finish(new Browser(), url, NOW, from("192.0.2.1"));
+  await isLoggedIn(browser);
+  assert.deepEqual(keys, []);
+
+  limit = async () => ({ success: false });
+  assert.equal(await finish(browser, url, NOW, from("192.0.2.1")), `${ORIGIN}/?login=too-many-tries`);
+  assert.equal(browser.cookies.size, 0);
+  assert.equal(github.requests, 0);
+  assert.deepEqual(log(), []);
+
+  // 数えられなければ、ログに書いて、ログインを続ける
+  limit = () => Promise.reject(new Error("数えられない"));
+  const next = github.authorize(await start(browser), ALLOWED);
+  assert.equal(await finish(browser, next, NOW, from("2001:db8:1:2:3::4")), `${ORIGIN}/`);
+  assert.equal(await isLoggedIn(browser), true);
+  assert.deepEqual(log(), ["'ログインの回数を数えられない' 'Error: 数えられない'"]);
+  assert.deepEqual(keys, ["192.0.2.1", "2001:db8:1:2"]);
+
+  // アドレスが分からなければ、空のキーでは数えずに、同じように続ける
+  for (const headers of [{}, from("")]) {
+    const unknown = github.authorize(await start(browser), ALLOWED);
+    assert.equal(await finish(browser, unknown, NOW, headers), `${ORIGIN}/`);
+    assert.equal(log().at(-1), "'ログインの回数を数えられない' '送り元のアドレスがない'");
+  }
+  assert.equal(keys.length, 2);
+});
+
+test("招待していない人には、セッションを作らない", async (context) => {
+  const { logIn, isLoggedIn, listSessions, exec } = await create(context);
   const browser = new Browser();
   // 発行が終わっていない画像と、消した画像は、発行した画像に数えない。ほかの人の画像も数えない
   await exec(
@@ -301,14 +379,14 @@ test("招待していない人には、セッションを作らない", async ()
   for (const accountId of [UNINVITED, 10]) {
     assert.equal(await logIn(browser, accountId), `${ORIGIN}/?login=not-invited`);
     assert.equal(browser.cookies.size, 0);
-    assert.equal(await find(browser), undefined);
+    assert.equal(await isLoggedIn(browser), false);
   }
-  assert.equal(await countSessions(), 0);
+  assert.deepEqual(await listSessions(), []);
   assert.equal((await exec("SELECT id FROM accounts WHERE id = 10")).length, 0);
 });
 
-test("発行した画像がある人は、発行できなくなった後もログインできる", async () => {
-  const { logIn, find, exec } = await create();
+test("発行した画像がある人は、発行できなくなった後もログインできる", async (context) => {
+  const { logIn, isLoggedIn, listSessions, exec } = await create(context);
   for (const state of ["published", "stopped"]) {
     await exec("DELETE FROM images");
     await exec(
@@ -317,81 +395,73 @@ test("発行した画像がある人は、発行できなくなった後もロ�
     );
     const browser = new Browser();
     assert.equal(await logIn(browser, FORMER), `${ORIGIN}/`, state);
-    assert.equal(await find(browser), FORMER, state);
+    assert.equal(await isLoggedIn(browser), true, state);
+    assert.equal((await listSessions()).at(-1), FORMER, state);
   }
 });
 
-test("もう一度ログインすると、前のセッションは使えない", async () => {
-  const { logIn, find, countSessions } = await create();
+test("もう一度ログインすると、前のセッションは使えない", async (context) => {
+  const { logIn, isLoggedIn, listSessions } = await create(context);
   const browser = new Browser();
   await logIn(browser, ALLOWED);
   const old = new Browser();
   for (const [name, value] of browser.cookies) old.cookies.set(name, value);
-  assert.equal(await find(old), ALLOWED);
+  assert.equal(await isLoggedIn(old), true);
 
   await logIn(browser, ALLOWED);
-  assert.equal(await find(old), undefined);
-  assert.equal(await find(browser), ALLOWED);
-  assert.equal(await countSessions(), 1);
+  assert.equal(await isLoggedIn(old), false);
+  assert.equal(await isLoggedIn(browser), true);
+  assert.deepEqual(await listSessions(), [ALLOWED]);
 
   // 招待していないアカウントに替えたときも、前のセッションは残さない
   await logIn(browser, UNINVITED);
-  assert.equal(await find(browser), undefined);
+  assert.equal(await isLoggedIn(browser), false);
 });
 
-test("ログインの前からあった Cookie の値は、使わない", async () => {
-  const { logIn, find } = await create();
+test("ログインの前からあった Cookie の値は、使わない", async (context) => {
+  const { logIn, isLoggedIn } = await create(context);
   const planted = new Browser();
   planted.cookies.set("__Host-session", "planted");
   const browser = new Browser();
   browser.cookies.set("__Host-session", "planted");
   await logIn(browser, ALLOWED);
-  assert.equal(await find(browser), ALLOWED);
-  assert.equal(await find(planted), undefined);
+  assert.equal(await isLoggedIn(browser), true);
+  assert.equal(await isLoggedIn(planted), false);
 });
 
-test("セッションは 14 日で切れ、次のログインのときに行を消す", async () => {
-  const { logIn, find, countSessions } = await create();
+test("セッションは 14 日で切れ、次のログインのときに行を消す", async (context) => {
+  const { logIn, isLoggedIn, listSessions } = await create(context);
   const browser = new Browser();
   await logIn(browser, ALLOWED);
   assert.equal(browser.maxAges.get("__Host-session"), 14 * DAY);
-  assert.equal(await find(browser, NOW + 14 * DAY - 1), ALLOWED);
-  assert.equal(await find(browser, NOW + 14 * DAY), undefined);
+  assert.equal(await isLoggedIn(browser, NOW + 14 * DAY - 1), true);
+  assert.equal(await isLoggedIn(browser, NOW + 14 * DAY), false);
 
   await logIn(new Browser(), ALLOWED, NOW + 14 * DAY - 1);
-  assert.equal(await countSessions(), 2);
+  assert.deepEqual(await listSessions(), [ALLOWED, ALLOWED]);
   await logIn(new Browser(), ALLOWED, NOW + 14 * DAY);
-  assert.equal(await countSessions(), 2);
+  assert.deepEqual(await listSessions(), [ALLOWED, ALLOWED]);
 });
 
-test("2 つのブラウザでログインし、片方だけをログアウトする", async () => {
-  const { logIn, find, database } = await create();
+test("2 つのブラウザでログインし、片方だけをログアウトする", async (context) => {
+  const { logIn, isLoggedIn, send } = await create(context);
   const [browser, other] = [new Browser(), new Browser()];
   await logIn(browser, ALLOWED);
   await logIn(other, ALLOWED);
   const session = browser.cookies.get("__Host-session") ?? "";
-  const send = (headers: Record<string, string>) =>
-    logOut(browser.request(`${ORIGIN}/api/auth/logout`, { method: "POST", headers }), APP, database);
+  const logOut = (headers: Record<string, string>) =>
+    send(browser.request(`${ORIGIN}/api/auth/logout`, { method: "POST", headers }));
 
   for (const headers of FOREIGN_HEADERS) {
-    const response = await send(headers);
+    const response = await logOut(headers);
     assert.equal(response.status, 403);
     assert.deepEqual(response.headers.getSetCookie(), []);
   }
-  assert.equal(await find(browser), ALLOWED);
+  assert.equal(await isLoggedIn(browser), true);
 
-  assert.equal(browser.receive(await send(SCREEN_HEADERS)).status, 204);
+  assert.equal(browser.receive(await logOut(SCREEN_HEADERS)).status, 204);
   assert.equal(browser.cookies.size, 0);
   browser.cookies.set("__Host-session", session);
-  assert.equal(await find(browser), undefined);
-  assert.equal(await find(other), ALLOWED);
-});
-
-test("画面と 1 文字でも違う Origin は断る", () => {
-  const check = (origin: string) =>
-    isFromScreen(new Request(ORIGIN, { headers: { origin, "content-type": "image/gif" } }), APP, "image/gif");
-  assert.equal(check(ORIGIN), true);
-  for (const origin of [`${ORIGIN}/`, `${ORIGIN}:8443`, `${ORIGIN}.evil.example`, "http://screen.example", ""]) {
-    assert.equal(check(origin), false, origin);
-  }
+  assert.equal(await isLoggedIn(browser), false);
+  assert.equal(await isLoggedIn(other), true);
 });

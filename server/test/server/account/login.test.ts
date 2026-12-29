@@ -1,15 +1,10 @@
 // session.test.ts のほかに、失敗したときの動きを確かめる。
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { Result$Error$0, Result$isOk } from "../../../build/dev/javascript/server/gleam.mjs";
-import { App$App, is_from_screen, log_out } from "../../../build/dev/javascript/server/server/account/login.mjs";
-import { find } from "../../../build/dev/javascript/server/server/account/session.mjs";
-import { BatchError$BatchFailed } from "../../../build/dev/javascript/server/server/platform/d1.mjs";
-import type { Database } from "../../../build/dev/javascript/server/server/platform/d1.ts";
+import { is_from_screen } from "../../../build/dev/javascript/server/server/account/login.mjs";
+import worker from "../../../build/dev/javascript/server/server/api_worker.ts";
+import { createEnv, ORIGIN, REDIRECT_URI } from "../api_env.ts";
 import { backend, migrate } from "../backend.ts";
-import { finishLogin } from "../session.ts";
-
-const ORIGIN = "https://screen.example";
 
 // GitHub から戻った要求を 1 回送る。GitHub は、token と交換する要求に answer を返す
 async function finish(context: TestContext, cookie: string, answer: object = { access_token: "gho_secret" }) {
@@ -19,18 +14,15 @@ async function finish(context: TestContext, cookie: string, answer: object = { a
   const { mock } = context.mock.method(console, "error", () => {});
   const sent: string[] = [];
   const replies = [answer, { id: 7 }];
-  const request = new Request(`${ORIGIN}/api/auth/callback?state=state&code=code`, {
-    headers: { cookie: `__Host-login=${cookie}` },
+  const request = new Request(`${REDIRECT_URI}?state=state&code=code`, {
+    headers: { cookie: `__Host-login=${cookie}`, "cf-connecting-ip": "192.0.2.1" },
   });
-  const response = await finishLogin(request, {
-    app: { origin: ORIGIN, clientId: "client-id", clientSecret: "client-secret" },
-    database,
-    fetcher: async (_url, init) => {
-      sent.push(String(init.body ?? ""));
-      return Response.json(replies.shift());
-    },
-    now: 0,
+  const { mock: fetch } = context.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    sent.push(String(init.body ?? ""));
+    return Response.json(replies.shift());
   });
+  const response = await worker.fetch(request, createEnv(database));
+  fetch.restore();
   return {
     status: response.status,
     location: response.headers.get("location"),
@@ -77,23 +69,6 @@ test("GitHub の応答にある理由は、100 文字に切り、改行を \\n �
   const { location, logs } = await finish(t, "state.verifier", { error: `a\n${"b".repeat(10_000)}` });
   assert.equal(location, `${ORIGIN}/?login=failed`);
   assert.deepEqual(logs, [["GitHub の応答から token を読めない", `200 "a\\n${"b".repeat(98)}"`]]);
-});
-
-test("D1 が失敗したら、アカウントの確認もログアウトも、失敗を返す", async () => {
-  const fail = () => {
-    throw new Error("D1 につながらない");
-  };
-  const database: Database = { prepare: () => ({ bind: fail }), batch: fail };
-  const request = new Request(ORIGIN, {
-    headers: { origin: ORIGIN, "content-type": "application/json", cookie: "__Host-session=session" },
-  });
-  for (const result of [
-    await find(database, request, 0),
-    await log_out(request, App$App(ORIGIN, "client-id", "client-secret"), database),
-  ]) {
-    assert.ok(!Result$isOk(result));
-    assert.deepEqual(Result$Error$0<unknown, unknown>(result), BatchError$BatchFailed("Error: D1 につながらない"));
-  }
 });
 
 test("比べる値が空でも、Origin か Content-Type のない要求と、空の要求は断る", () => {

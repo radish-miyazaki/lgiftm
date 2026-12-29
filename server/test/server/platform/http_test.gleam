@@ -37,6 +37,18 @@ pub fn cookies_test() {
     ]
 }
 
+pub fn to_network_test() {
+  assert http.to_network("192.0.2.1") == "192.0.2.1"
+  assert http.to_network("2001:db8:1:2:3:4:5:6") == "2001:db8:1:2"
+  assert http.to_network("2001:db8:1:2::1") == "2001:db8:1:2"
+  // 省いた 0 を戻してから比べる
+  assert http.to_network("2001:db8::1") == "2001:db8:0:0"
+  assert http.to_network("2001:db8::1:2:3:4:5") == "2001:db8:0:1"
+  assert http.to_network("2001::") == "2001:0:0:0"
+  assert http.to_network("::1") == "0:0:0:0"
+  assert http.to_network("") == ""
+}
+
 pub fn to_form_test() {
   assert http.to_form([#("a", "1 &="), #("b", "あ"), #("a", "")])
     == "a=1+%26%3D&b=%E3%81%82&a="

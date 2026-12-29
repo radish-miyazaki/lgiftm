@@ -11,6 +11,13 @@ import server/platform/promise.{type Promise}
 @external(javascript, "./http.ts", "Request")
 pub type Request
 
+@external(javascript, "./http.ts", "method")
+pub fn method(request: Request) -> String
+
+/// URL の、ホスト名の後ろから「?」の前まで
+@external(javascript, "./http.ts", "path")
+pub fn path(request: Request) -> String
+
 /// ない引数は、空の文字列にする
 @external(javascript, "./http.ts", "query")
 pub fn query(request: Request, name: String) -> String
@@ -34,6 +41,39 @@ pub fn cookie(request: Request, name: String) -> String {
   |> list.filter_map(string.split_once(_, on: "="))
   |> list.key_find(name)
   |> result.unwrap("")
+}
+
+/// 要求を送った相手のネットワーク。IPv4 は 1 つのアドレス、IPv6 は 1 人が自由に使えることの多い /64。
+/// ヘッダーは Cloudflare が付けるので、送った人は変えられない。ヘッダーがなければ None
+pub fn network(request: Request) -> Option(String) {
+  header(request, "cf-connecting-ip") |> option.map(to_network)
+}
+
+@internal
+pub fn to_network(address: String) -> String {
+  case string.contains(address, ":") {
+    False -> address
+    True -> split_address(address) |> list.take(4) |> string.join(":")
+  }
+}
+
+// IPv6 のアドレスを 8 つに分け、「::」は、省いた分の 0 に戻す
+fn split_address(address: String) -> List(String) {
+  case string.split_once(address, on: "::") {
+    Error(Nil) -> string.split(address, on: ":")
+    Ok(#(start, end)) -> {
+      let #(start, end) = #(split_groups(start), split_groups(end))
+      let zeros = list.repeat("0", 8 - list.length(start) - list.length(end))
+      list.flatten([start, zeros, end])
+    }
+  }
+}
+
+fn split_groups(text: String) -> List(String) {
+  case text {
+    "" -> []
+    _ -> string.split(text, on: ":")
+  }
 }
 
 pub type Reply {

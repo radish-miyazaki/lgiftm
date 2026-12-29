@@ -91,10 +91,15 @@ pub fn end(
   database: Database,
   request: Request,
 ) -> Promise(Result(Nil, BatchError)) {
-  use hash <- promise.chain(secret.hash(http.cookie(request, cookie_name)))
-  let statement =
-    Statement("DELETE FROM sessions WHERE hash = ?1", [Text(hash)])
-  d1.batch(database, [statement], decode.success(Nil))
+  case http.cookie(request, cookie_name) {
+    "" -> promise.resolve(Ok(Nil))
+    session -> {
+      use hash <- promise.chain(secret.hash(session))
+      let statement =
+        Statement("DELETE FROM sessions WHERE hash = ?1", [Text(hash)])
+      d1.batch(database, [statement], decode.success(Nil))
+    }
+  }
 }
 
 pub fn set_cookie(reply: Reply, session: String) -> Reply {
