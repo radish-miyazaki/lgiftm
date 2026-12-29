@@ -15,7 +15,7 @@ export const GIF = Uint8Array.of(
 );
 
 // 確かめる範囲を 2 つに分ける長さの GIF。画像データの 255 バイトのブロックが、範囲の境目をまたぐ
-const BLOCKS = Array.from({ length: 2100 }, () => [255, ...Array(255).fill(0x4c)]).flat();
+const BLOCKS = Array.from({ length: 4200 }, () => [255, ...Array(255).fill(0x4c)]).flat();
 export const LARGE_GIF = Uint8Array.from([...GIF.subarray(0, 32), ...FRAME.slice(0, -4), ...BLOCKS, 0, 0x3b]);
 
 type Stored = { bytes: Uint8Array; version: string; metadata: Record<string, string> | undefined };

@@ -18,13 +18,20 @@ import {
   CompletionError$Deleted,
   CompletionError$TakenOver,
 } from "../../../build/dev/javascript/server/server/image/publication.mjs";
-import { draft, publish } from "../../../build/dev/javascript/server/server/image/publish.mjs";
+import { draft, StoreError$StoreFailed } from "../../../build/dev/javascript/server/server/image/publish.mjs";
 import { Request$Request } from "../../../build/dev/javascript/server/server/image/record.mjs";
-import { check_range, copy, Steps$Steps, store } from "../../../build/dev/javascript/server/server/image/upload.mjs";
+import {
+  check_range,
+  copy,
+  put,
+  Steps$Steps,
+  store,
+} from "../../../build/dev/javascript/server/server/image/upload.mjs";
 import { BatchError$BatchFailed } from "../../../build/dev/javascript/server/server/platform/d1.mjs";
 import type { Bucket } from "../../../build/dev/javascript/server/server/platform/r2.ts";
 import { backend, migrate } from "../backend.ts";
 import { createBucket, GIF, md5 } from "./bucket.ts";
+import { publish } from "./one_run.ts";
 
 // 本物の bucket も渡せることを、型で確かめる
 export const accept = (bucket: R2Bucket): Bucket => bucket;
@@ -53,24 +60,25 @@ function create() {
   const calls: string[] = [];
   const uploads = createBucket("uploads", calls);
   const images = createBucket("images", calls);
-  const createStore = (
-    bytes: Uint8Array,
-    { checkRange, copyImage }: { checkRange?: Step; copyImage?: Step } = {},
-    now = () => {
-      calls.push("now");
-      return NOW;
-    },
-  ) =>
-    store(
-      body(bytes),
-      uploads.bucket,
-      images.bucket,
-      Steps$Steps(
+  // 検査前の bucket に置いてから、確かめて、公開用に写す
+  const createStore =
+    (
+      bytes: Uint8Array,
+      { checkRange, copyImage }: { checkRange?: Step; copyImage?: Step } = {},
+      now = () => {
+        calls.push("now");
+        return NOW;
+      },
+    ): ReturnType<typeof store> =>
+    async (imageId, request, checkRun) => {
+      const upload = await put(uploads.bucket, imageId, body(bytes));
+      if (!Result$isOk(upload)) return Result$Error(StoreError$StoreFailed(Result$Error$0(upload)!));
+      const steps = Steps$Steps(
         checkRange ?? ((input) => check_range(uploads.bucket, input)),
         copyImage ?? ((input) => copy(uploads.bucket, images.bucket, input)),
-      ),
-      now,
-    );
+      );
+      return store(Result$Ok$0(upload)!, uploads.bucket, images.bucket, steps, now)(imageId, request, checkRun);
+    };
   return {
     calls,
     uploads,
@@ -225,11 +233,11 @@ test("GIF の形が違えば、違う所をログに書く。範囲の途中で�
   ]);
 });
 
-test("検査前の bucket に置かれなければ、続けない", async () => {
-  const { run, calls, uploads } = create();
+test("検査前の bucket に置かれなければ、理由を返す", async () => {
+  const { uploads } = create();
   uploads.bucket.put = async () => null;
-  assert.equal(await run(GIF), "StoreFailed Error: 条件を付けていないのに、置かれなかった");
-  assert.deepEqual(calls, []);
+  const result = await put(uploads.bucket, id, body(GIF));
+  assert.equal(Result$Error$0(result), "Error: 条件を付けていないのに、置かれなかった");
 });
 
 test("公開用に置けなかった理由になる画像が、なくなっているか、大きさが違えば、写し終えたことにしない", async () => {

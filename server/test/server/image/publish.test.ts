@@ -13,7 +13,6 @@ import {
 import { check, type Gif$, type GifError$ } from "../../../build/dev/javascript/server/server/image/gif.mjs";
 import {
   draft,
-  publish,
   type StoreError$,
   StoreError$ImageExists,
   StoreError$Interrupted,
@@ -26,6 +25,7 @@ import type { Request$ } from "../../../build/dev/javascript/server/server/image
 import type { Database } from "../../../build/dev/javascript/server/server/platform/d1.ts";
 import { backend, migrate } from "../backend.ts";
 import { GIF } from "./bucket.ts";
+import { publish } from "./one_run.ts";
 
 const NOW = 1_800_000_000;
 const REQUEST_KEY = "0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d";

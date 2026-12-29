@@ -19,7 +19,7 @@ import {
   StoreError$StoreFailed$reason,
 } from "../../build/dev/javascript/server/server/image/publish.mjs";
 import { Request$Request } from "../../build/dev/javascript/server/server/image/record.mjs";
-import { check_range, copy, Steps$Steps, store } from "../../build/dev/javascript/server/server/image/upload.mjs";
+import { check_range, copy, put, Steps$Steps, store } from "../../build/dev/javascript/server/server/image/upload.mjs";
 import type { Bucket } from "../../build/dev/javascript/server/server/platform/r2.ts";
 
 export {
@@ -165,8 +165,11 @@ export async function storeGif({
   const drafted = draft(7, requestKey, "lgtm", size);
   if (!Result$isOk(drafted)) return Result$Error(Result$Error$0(drafted)!);
 
+  const id = toId(key);
+  const upload = await put(toUploads(uploads), id, body);
+  if (!Result$isOk(upload)) throw new Error(Result$Error$0(upload));
   const run = store(
-    body,
+    Result$Ok$0(upload)!,
     toUploads(uploads),
     toImages(images),
     Steps$Steps(
@@ -183,7 +186,7 @@ export async function storeGif({
     () => 1_800_000_000,
   );
   const proceed = async (): Promise<Result<undefined, CompletionError$>> => Result$Ok(undefined);
-  const result = await run(toId(key), Request$Request(7, requestKey, "lgtm", size), proceed);
+  const result = await run(id, Request$Request(7, requestKey, "lgtm", size), proceed);
   const error = Result$isOk(result) ? undefined : Result$Error$0(result)!;
   if (error && StoreError$isStoreFailed(error)) throw new Error(StoreError$StoreFailed$reason(error));
   return result;

@@ -22,7 +22,7 @@ export const acceptUploads = (bucket: R2Bucket): UploadBucket => bucket;
 export const acceptImages = (bucket: R2Bucket): PublicBucket => bucket;
 
 const KEY = "i/abcdefghijklmnopqrstuvwx01.gif";
-const RANGE_BYTES = 512 * 1024;
+const RANGE_BYTES = 1024 * 1024;
 
 const HEAD = [
   ...new TextEncoder().encode("GIF89a"),
@@ -34,7 +34,7 @@ const GIF = Uint8Array.of(...HEAD, ...FRAME, ...FRAME, 0x3b);
 
 // 2 つ目のコマの画像データが 3 つの範囲にまたがる GIF。中身の位置がずれたら気づけるように、場所ごとに違う値で埋める
 function createLargeGif() {
-  const blocks = 5000;
+  const blocks = 10_000;
   const data = new Uint8Array(blocks * 256);
   for (let block = 0; block < blocks; block++) {
     data[block * 256] = 255;

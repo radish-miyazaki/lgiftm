@@ -5,7 +5,9 @@ import { Environment$Environment, handle } from "./api.mjs";
 import { run } from "./image/cleanup.mjs";
 import { buckets } from "./image/delete.mjs";
 import { Destination$Destination } from "./image/publish_request.mjs";
-import { check_range, copy, Steps$Steps } from "./image/upload.mjs";
+import { finish, Steps$Steps, start } from "./image/publish_steps.mjs";
+import { check_range, copy, Steps$Steps as UploadSteps$Steps } from "./image/upload.mjs";
+import { seconds } from "./platform/clock.mjs";
 import type { Database } from "./platform/d1.ts";
 import { toResponse } from "./platform/http.ts";
 import type { Limiter } from "./platform/limiter.ts";
@@ -27,7 +29,7 @@ type Env = {
   STOPPED: Bucket;
 };
 type Context = {
-  exports: { UploadSteps: Pick<UploadSteps, "checkRange" | "copy"> };
+  exports: { PublishStart: Pick<PublishStart, "start">; PublishFinish: Pick<PublishFinish, "finish"> };
   waitUntil(promise: Promise<unknown>): void;
 };
 
@@ -40,7 +42,30 @@ declare global {
 }
 
 // 発行の途中で、別の実行として自分を呼ぶための入口。
-// 名前を付けた export には URL がなく、fetch も持たないので、外からの要求は届かない
+// 名前を付けた export には URL がなく、fetch も持たないので、外からの要求は届かない。
+// 呼んだ側が先に終わっても、始めたことを終えるまで続けるように、waitUntil にも渡す
+export class PublishStart extends WorkerEntrypoint<Env> {
+  async start(input: string): Promise<string> {
+    const output = start(this.env.DATABASE, input, seconds);
+    this.ctx.waitUntil(output);
+    return output;
+  }
+}
+
+export class PublishFinish extends WorkerEntrypoint<Env> {
+  async finish(input: string): Promise<string> {
+    const { DATABASE, UPLOADS, IMAGES } = this.env;
+    const { UploadSteps } = this.ctx.exports;
+    const steps = UploadSteps$Steps(
+      (input) => UploadSteps.checkRange(input),
+      (input) => UploadSteps.copy(input),
+    );
+    const output = finish(DATABASE, input, UPLOADS, IMAGES, steps, seconds);
+    this.ctx.waitUntil(output);
+    return output;
+  }
+}
+
 export class UploadSteps extends WorkerEntrypoint<Env> {
   async checkRange(input: string): Promise<string> {
     return check_range(this.env.UPLOADS, input);
@@ -53,10 +78,10 @@ export class UploadSteps extends WorkerEntrypoint<Env> {
 
 export default {
   async fetch(request: Request, env: Env, context: Context) {
-    const { UploadSteps } = context.exports;
+    const { PublishStart, PublishFinish } = context.exports;
     const steps = Steps$Steps(
-      (input) => UploadSteps.checkRange(input),
-      (input) => UploadSteps.copy(input),
+      (input) => PublishStart.start(input),
+      (input) => PublishFinish.finish(input),
     );
     const environment = Environment$Environment(
       env.VERSION.id,
@@ -65,7 +90,7 @@ export default {
       env.DATABASE,
       env.LOGIN_LIMITER,
       (url, init) => fetch(url, init),
-      Destination$Destination(env.UPLOADS, env.IMAGES, steps, env.IMAGE_ORIGIN),
+      Destination$Destination(env.UPLOADS, steps, env.IMAGE_ORIGIN),
       buckets(env.IMAGES, env.STOPPED, env.UPLOADS),
     );
     const reply = handle(request, environment);
