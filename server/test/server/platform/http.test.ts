@@ -8,6 +8,7 @@ import {
   Answer$Answer$status,
   cookie,
   get,
+  has_query,
   header,
   method,
   network,
@@ -30,6 +31,10 @@ test("ない引数は空の文字列に、ないか空のヘッダーは None �
   assert.deepEqual(
     ["a", "b", "c"].map((name) => query(request, name)),
     ["1 2", "", ""],
+  );
+  assert.deepEqual(
+    ["a", "b", "c"].map((name) => has_query(request, name)),
+    [true, true, false],
   );
   assert.deepEqual(header(request, "Origin"), Option$Some("https://screen.example"));
   assert.deepEqual(header(request, "content-type"), Option$None());

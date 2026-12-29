@@ -6,6 +6,7 @@ pub fn route_test() {
   assert api.route("GET", "/api/auth/callback") == api.FinishLogin
   assert api.route("POST", "/api/auth/logout") == api.LogOut
   assert api.route("GET", "/api/auth/session") == api.ShowSession
+  assert api.route("GET", "/api/images") == api.ListImages
   assert api.route("POST", "/api/images") == api.PublishImage
   assert api.route("DELETE", "/api/images/abc") == api.DeleteImage(id: "abc")
 }
@@ -19,6 +20,7 @@ pub fn sender_test() {
   assert api.sender(api.FinishLogin) == api.Anyone
   assert api.sender(api.ShowVersion) == api.Anyone
   assert api.sender(api.ShowSession) == api.Anyone
+  assert api.sender(api.ListImages) == api.Anyone
   assert api.sender(api.NotFound) == api.Anyone
 }
 
@@ -29,7 +31,7 @@ pub fn other_method_test() {
   assert api.route("HEAD", "/api/auth/callback") == api.NotFound
   assert api.route("GET", "/api/auth/logout") == api.NotFound
   assert api.route("POST", "/api/auth/session") == api.NotFound
-  assert api.route("GET", "/api/images") == api.NotFound
+  assert api.route("HEAD", "/api/images") == api.NotFound
   assert api.route("PUT", "/api/images") == api.NotFound
   assert api.route("DELETE", "/api/images") == api.NotFound
   assert api.route("GET", "/api/images/abc") == api.NotFound

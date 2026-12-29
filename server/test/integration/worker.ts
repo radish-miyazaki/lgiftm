@@ -40,7 +40,7 @@ test("ログインしていないことを、D1 を読まずに返す", async ()
   assert.deepEqual([response.status, await response.json()], [200, { is_logged_in: false }]);
 });
 
-test("GIF を発行し、公開用の bucket に置いた画像の URL を返す", async () => {
+test("GIF を発行し、公開用の bucket に置いた画像の URL を返す。一覧にも同じ URL が出る", async () => {
   const bindings = await miniflare.getBindings<{ DATABASE: D1Database; UPLOADS: R2Bucket; IMAGES: R2Bucket }>();
   const { DATABASE: database, UPLOADS: uploads, IMAGES: images } = bindings;
   await migrate(database);
@@ -83,6 +83,14 @@ test("GIF を発行し、公開用の bucket に置いた画像の URL を返す
   }
   // 1 日の上限の 2 枚を使ったが、同じ番号で送り直した分は数えない
   for (const [index, [key, gif]] of sent.entries()) assert.deepEqual(await publish(key, gif), urls[index]);
+
+  const list = await miniflare.dispatchFetch("https://example.com/api/images", {
+    headers: { cookie: "__Host-session=session-value" },
+  });
+  const { images: listed, next } = Object(await list.json());
+  assert.deepEqual([list.status, next], [200, null]);
+  // 同じ秒に発行すると、順番は ID で決まる
+  assert.deepEqual(listed.map(({ url }: { url: string }) => url).sort(), urls.map(String).sort());
 });
 
 // 画像の入ることのある、全部の bucket と D1

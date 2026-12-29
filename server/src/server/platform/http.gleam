@@ -23,6 +23,10 @@ pub fn path(request: Request) -> String
 @external(javascript, "./http.ts", "query")
 pub fn query(request: Request, name: String) -> String
 
+/// 値が空の引数も、あるとみなす
+@external(javascript, "./http.ts", "hasQuery")
+pub fn has_query(request: Request, name: String) -> Bool
+
 /// まだ読んでいない本文
 @external(javascript, "./http.ts", "body")
 pub fn body(request: Request) -> Body

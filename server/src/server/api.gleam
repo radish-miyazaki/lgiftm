@@ -8,6 +8,7 @@ import server/account/login
 import server/account/session
 import server/image/delete.{type Buckets}
 import server/image/delete_request
+import server/image/list_request
 import server/image/publish_request.{type Destination}
 import server/platform/clock
 import server/platform/d1.{type BatchError, type Database}
@@ -41,6 +42,8 @@ pub type Route {
   LogOut
   /// ログインしているかを返す
   ShowSession
+  /// 本人が発行した画像の一覧を返す
+  ListImages
   PublishImage
   /// id は、形を確かめていない
   DeleteImage(id: String)
@@ -63,6 +66,7 @@ pub fn route(method: String, path: String) -> Route {
     "GET", "/api/auth/callback" -> FinishLogin
     "POST", "/api/auth/logout" -> LogOut
     "GET", "/api/auth/session" -> ShowSession
+    "GET", "/api/images" -> ListImages
     "POST", "/api/images" -> PublishImage
     "DELETE", "/api/images/" <> id -> DeleteImage(id:)
     _, _ -> NotFound
@@ -78,7 +82,7 @@ pub fn sender(route: Route) -> Sender {
     PublishImage -> Screen(content_type: "image/gif")
     // GitHub から移ってくるので、画面の要求にはならない。代わりに login.finish が state を確かめる
     FinishLogin -> Anyone
-    ShowVersion | ShowSession | NotFound -> Anyone
+    ShowVersion | ShowSession | ListImages | NotFound -> Anyone
   }
 }
 
@@ -151,6 +155,10 @@ fn answer(
         |> http.json_reply
       })
     }
+    ListImages -> {
+      use account_id <- require_account(request, database)
+      list_request.list(request, account_id, database, destination.image_origin)
+    }
     PublishImage -> {
       use account_id <- require_account(request, database)
       publish_request.publish(
@@ -176,7 +184,7 @@ fn answer(
 }
 
 // ログインしていると分かるまで、本文を読まず、何も変えない。
-// 断るときの本文は、削除のときも、発行と同じ形にする
+// ログインを確かめられないときの本文は、どの経路でも、発行と同じ形にする
 fn require_account(
   request: Request,
   database: Database,

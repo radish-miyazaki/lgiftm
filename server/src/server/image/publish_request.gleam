@@ -97,8 +97,8 @@ fn read_draft(
 }
 
 fn reply_url(image_origin: String, id: ImageId) -> Reply {
-  let url = image_origin <> "/" <> image.key(id)
-  http.json_reply(json.object([#("url", json.string(url))]))
+  let url = json.string(image.url(image_origin, id))
+  http.json_reply(json.object([#("url", url)]))
 }
 
 pub fn refuse(failure: PublishFailure) -> Reply {

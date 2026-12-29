@@ -14,6 +14,11 @@ pub fn the_key_is_the_path_test() {
   assert "/" <> key == path
 }
 
+pub fn url_test() {
+  assert image_id.parse(id) |> result.map(image.url("https://img.example", _))
+    == Ok("https://img.example" <> path)
+}
+
 pub fn reads_only_with_get_and_head_test() {
   assert image.route("GET", path, "") == image.Get(key:)
   assert image.route("HEAD", path, "") == image.Head(key:)
