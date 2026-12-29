@@ -81,7 +81,7 @@ try {
       return {
         commit,
         database: worker.database,
-        cloudflare: createCloudflare(worker.name, run),
+        cloudflare: createCloudflare(worker.name, run, setTimeout),
         confirm: isRehearsal && isApi ? rehearse(confirm) : confirm,
         log: (message) => console.log(`${worker.name}: ${message}`),
       };
