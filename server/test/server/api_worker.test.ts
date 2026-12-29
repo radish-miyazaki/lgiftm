@@ -1,19 +1,12 @@
 // ビルドした Worker に要求を渡して、応答を確かめる。ログインからログアウトまでは、session.test.ts で確かめる。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as entrypoints from "../../build/dev/javascript/server/server/api_worker.ts";
 import config from "../../../cloudflare.config.ts";
-import { BROKEN_DATABASE, createEnv, ORIGIN, REDIRECT_URI } from "./api_env.ts";
+import { BROKEN_DATABASE, createEnv, entrypoints, ORIGIN, REDIRECT_URI, send } from "./api_env.ts";
 
-const { default: worker } = entrypoints;
-
-// staging には bucket もあるが、いまはどの要求でも使わない
-const env = {
-  ...createEnv(BROKEN_DATABASE),
-  IMAGES: new Proxy({}, { get: (_, name) => assert.fail(`bucket の ${String(name)} が呼ばれた`) }),
-};
+const env = createEnv(BROKEN_DATABASE);
 const request = (path: string, method = "GET", headers: Record<string, string> = {}) =>
-  worker.fetch(new Request(`${ORIGIN}${path}`, { method, headers }), env);
+  send(new Request(`${ORIGIN}${path}`, { method, headers }), env);
 
 const readBindings = (mode: string) => Object(config({ mode, isPreview: false })).worker.env;
 
@@ -33,8 +26,15 @@ test("戻り先のホスト名、Client ID、ログインの回数を数える�
   assert.equal(staging?.[0], "https://staging.lgiftm.app");
   assert.equal(production?.[0], "https://lgiftm.app");
   assert.notEqual(staging?.[1], production?.[1]);
-  // まだ決まっていない間は、両方とも空
-  assert.ok(production?.[2] === "" || production?.[2] !== staging?.[2]);
+  assert.notEqual(staging?.[2], production?.[2]);
+});
+
+test("画像の URL は環境ごとに分け、検査前と公開用の画像は、別の bucket に置く", () => {
+  const { IMAGE_ORIGIN: origin, UPLOADS: uploads, IMAGES: images } = readBindings("staging");
+  assert.equal(origin.value, "https://img-staging.lgiftm.app");
+  assert.equal(readBindings("production").IMAGE_ORIGIN.value, "https://img.lgiftm.app");
+  assert.notEqual(uploads.name, images.name);
+  for (const { name } of [uploads, images]) assert.match(name, /-staging$/);
 });
 
 test("動いているバージョンの ID と commit を返す", async () => {
@@ -44,13 +44,25 @@ test("動いているバージョンの ID と commit を返す", async () => {
   assert.equal(response.headers.get("cache-control"), "no-store");
 });
 
+test("外からの要求は、自分を呼ぶ入口に届かない", async () => {
+  // fetch があると、要求を受け取れてしまう
+  assert.deepEqual(Object.getOwnPropertyNames(entrypoints.UploadSteps.prototype).sort(), [
+    "checkRange",
+    "constructor",
+    "copy",
+  ]);
+  for (const path of ["/UploadSteps", "/api/UploadSteps", "/api/UploadSteps/copy", "/api/images/copy"]) {
+    assert.equal((await request(path, "POST")).status, 404, path);
+  }
+});
+
 test("画面の URL は、要求の URL からではなく、設定から作る", async () => {
-  const send = (origin: string) => {
+  const start = (origin: string) => {
     const headers = { origin, "content-type": "application/json" };
-    return worker.fetch(new Request("https://other.example/api/auth/login", { method: "POST", headers }), env);
+    return send(new Request("https://other.example/api/auth/login", { method: "POST", headers }), env);
   };
-  assert.equal((await send("https://other.example")).status, 403);
-  const { url } = Object(await (await send(ORIGIN)).json());
+  assert.equal((await start("https://other.example")).status, 403);
+  const { url } = Object(await (await start(ORIGIN)).json());
   assert.equal(new URL(url).searchParams.get("redirect_uri"), REDIRECT_URI);
 });
 
@@ -73,7 +85,7 @@ test("測る入口は残っていない", async () => {
       assert.equal(await response.text(), "");
     }
   }
-  assert.deepEqual(Object.keys(entrypoints), ["default"]);
+  assert.deepEqual(Object.keys(entrypoints), ["UploadSteps", "default"]);
 });
 
 test("Cookie のないログアウトは、D1 を呼ばずに成功にする", async () => {

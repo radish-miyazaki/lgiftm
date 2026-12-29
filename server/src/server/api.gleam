@@ -1,10 +1,12 @@
 //// 画面から呼ぶ API の経路
 
+import core/publish_failure
 import gleam/json
-import gleam/option
+import gleam/option.{None, Some}
 import gleam/result
 import server/account/login
 import server/account/session
+import server/image/publish_request.{type Destination}
 import server/platform/clock
 import server/platform/d1.{type BatchError, type Database}
 import server/platform/http.{type Fetch, type Reply, type Request}
@@ -21,6 +23,7 @@ pub type Environment {
     database: Database,
     login_limiter: Limiter,
     fetch: Fetch,
+    destination: Destination,
   )
 }
 
@@ -34,6 +37,7 @@ pub type Route {
   LogOut
   /// ログインしているかを返す
   ShowSession
+  PublishImage
   NotFound
 }
 
@@ -53,6 +57,7 @@ pub fn route(method: String, path: String) -> Route {
     "GET", "/api/auth/callback" -> FinishLogin
     "POST", "/api/auth/logout" -> LogOut
     "GET", "/api/auth/session" -> ShowSession
+    "POST", "/api/images" -> PublishImage
     _, _ -> NotFound
   }
 }
@@ -62,6 +67,7 @@ pub fn route(method: String, path: String) -> Route {
 pub fn sender(route: Route) -> Sender {
   case route {
     StartLogin | LogOut -> Screen(content_type: "application/json")
+    PublishImage -> Screen(content_type: "image/gif")
     // GitHub から移ってくるので、画面の要求にはならない。代わりに login.finish が state を確かめる
     FinishLogin -> Anyone
     ShowVersion | ShowSession | NotFound -> Anyone
@@ -96,8 +102,15 @@ fn answer(
   request: Request,
   environment: Environment,
 ) -> Promise(Reply) {
-  let Environment(version_id:, commit:, app:, database:, login_limiter:, fetch:) =
-    environment
+  let Environment(
+    version_id:,
+    commit:,
+    app:,
+    database:,
+    login_limiter:,
+    fetch:,
+    destination:,
+  ) = environment
   case route {
     ShowVersion ->
       json.object([
@@ -129,7 +142,36 @@ fn answer(
         |> http.json_reply
       })
     }
+    PublishImage -> {
+      use account_id <- require_account(request, database)
+      publish_request.publish(
+        request,
+        account_id,
+        database,
+        destination,
+        now: clock.seconds,
+      )
+    }
     NotFound -> promise.resolve(http.reply(404))
+  }
+}
+
+// ログインしていると分かるまで、本文を読まず、何も変えない
+fn require_account(
+  request: Request,
+  database: Database,
+  next: fn(Int) -> Promise(Reply),
+) -> Promise(Reply) {
+  let now = clock.seconds()
+  use found <- promise.chain(session.find(database, request, now:))
+  case found {
+    Ok(Some(account_id)) -> next(account_id)
+    Ok(None) ->
+      promise.resolve(publish_request.refuse(publish_failure.NotLoggedIn))
+    Error(error) -> {
+      log.error(failure_title, d1.describe(error))
+      promise.resolve(publish_request.refuse(publish_failure.Failed))
+    }
   }
 }
 
@@ -140,7 +182,9 @@ fn or_fail(result: Result(Reply, BatchError)) -> Reply {
   }
 }
 
+const failure_title = "API が失敗した"
+
 fn fail(reason: String) -> Reply {
-  log.error("API が失敗した", reason)
+  log.error(failure_title, reason)
   http.reply(500)
 }

@@ -6,12 +6,14 @@ pub fn route_test() {
   assert api.route("GET", "/api/auth/callback") == api.FinishLogin
   assert api.route("POST", "/api/auth/logout") == api.LogOut
   assert api.route("GET", "/api/auth/session") == api.ShowSession
+  assert api.route("POST", "/api/images") == api.PublishImage
 }
 
 pub fn sender_test() {
   let screen = api.Screen(content_type: "application/json")
   assert api.sender(api.StartLogin) == screen
   assert api.sender(api.LogOut) == screen
+  assert api.sender(api.PublishImage) == api.Screen(content_type: "image/gif")
   assert api.sender(api.FinishLogin) == api.Anyone
   assert api.sender(api.ShowVersion) == api.Anyone
   assert api.sender(api.ShowSession) == api.Anyone
@@ -25,6 +27,8 @@ pub fn other_method_test() {
   assert api.route("HEAD", "/api/auth/callback") == api.NotFound
   assert api.route("GET", "/api/auth/logout") == api.NotFound
   assert api.route("POST", "/api/auth/session") == api.NotFound
+  assert api.route("GET", "/api/images") == api.NotFound
+  assert api.route("PUT", "/api/images") == api.NotFound
 }
 
 pub fn other_path_test() {

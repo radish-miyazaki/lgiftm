@@ -25,6 +25,7 @@ import type { CompletionError$ } from "../../../build/dev/javascript/server/serv
 import type { Request$ } from "../../../build/dev/javascript/server/server/image/record.mjs";
 import type { Database } from "../../../build/dev/javascript/server/server/platform/d1.ts";
 import { backend, migrate } from "../backend.ts";
+import { GIF } from "./bucket.ts";
 
 const NOW = 1_800_000_000;
 const REQUEST_KEY = "0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d";
@@ -34,17 +35,7 @@ type Stored = Result<Gif$, StoreError$>;
 type CheckRun = () => Promise<Result<undefined, CompletionError$>>;
 type Store = (id: ImageId$, request: Request$, checkRun: CheckRun) => Promise<Stored>;
 
-// 16×17 で 2 コマの GIF
-const FRAME = [...[0x21, 0xf9, 4, 4, 5, 0, 0, 0], ...[0x2c, 0, 0, 0, 0, 16, 0, 16, 0, 0, 2, 2, 0x4c, 1, 0]];
-const GIF_BYTES = Uint8Array.of(
-  ...new TextEncoder().encode("GIF89a"),
-  ...[16, 0, 17, 0, 0, 0, 0],
-  ...[0x21, 0xff, 11, ...new TextEncoder().encode("NETSCAPE2.0"), 3, 1, 0, 0, 0],
-  ...FRAME,
-  ...FRAME,
-  0x3b,
-);
-const checked: Result<Gif$, GifError$> = check(BitArray$BitArray(GIF_BYTES));
+const checked: Result<Gif$, GifError$> = check(BitArray$BitArray(GIF));
 
 const succeed: Store = async () => {
   assert.ok(Result$isOk(checked));

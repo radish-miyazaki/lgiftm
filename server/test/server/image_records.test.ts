@@ -188,13 +188,19 @@ test("同じ番号の実行は 1 つずつ進め、3 回まで試せる", async 
 });
 
 test("失敗を 3 回終えると、すぐに使い切ったと返す", async () => {
-  const { database, reserve } = await create();
+  const { database, reserve, all } = await create();
   await reserve("a");
   for (const runId of ["r1", "r2", "r3"]) {
     assert.equal(show(await startRun(database, { id: "a", runId, now: NOW })), "Ok");
     await endRun(database, { id: "a", runId });
   }
   assert.equal(show(await startRun(database, { id: "a", runId: "r4", now: NOW })), "TooManyTries");
+
+  // 送り直すたびに、行を書かない
+  const countWrites = async () => (await all("SELECT total_changes() AS count"))[0]?.["count"];
+  const before = await countWrites();
+  assert.equal(show(await startRun(database, { id: "a", runId: "r4", now: NOW + 300 })), "TooManyTries");
+  assert.equal(await countWrites(), before);
 });
 
 test("引き継がれた実行は公開にできず、引き継いだ実行だけができる", async () => {

@@ -169,7 +169,7 @@ pub fn start_run(
     // 上で始められず、止まったとみなした実行が残っていれば、回数を使い切っている。
     // そう返した後で、遅れた実行が公開にしないようにする
     Statement(
-      "UPDATE images SET run = NULL WHERE id = ?1 AND state = 'preparing' AND "
+      "UPDATE images SET run = NULL WHERE id = ?1 AND state = 'preparing' AND run IS NOT NULL AND "
         <> is_stalled(now: "?2"),
       [id_value(id), Integer(now)],
     ),
