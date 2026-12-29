@@ -214,6 +214,20 @@ pub fn end_run(
   d1.batch(database, [statement], decode.success(Nil))
 }
 
+/// 画像の ID を受け取れなかった実行を終える。申し込みの番号で、画像を探す
+pub fn end_run_of(
+  database: Database,
+  request: Request,
+  run_id run_id: String,
+) -> Promise(Result(Nil, BatchError)) {
+  let statement =
+    Statement(
+      "UPDATE images SET run = NULL WHERE account_id = ?1 AND request_key = ?2 AND run = ?3",
+      [Integer(request.account_id), Text(request.request_key), Text(run_id)],
+    )
+  d1.batch(database, [statement], decode.success(Nil))
+}
+
 /// 公開中にする。許可が外れたか、発行が止まったか、削除か別の実行が始まっていたら、公開にしない。
 /// 別の実行が同じ画像を公開することがあるので、失敗しても、公開用の bucket の画像を消してはいけない
 pub fn publish(

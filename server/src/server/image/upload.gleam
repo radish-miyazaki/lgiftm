@@ -21,13 +21,14 @@ import server/image/publish.{
   SizeMismatch, StoreFailed,
 }
 import server/image/record
+import server/image/step.{type Step}
 import server/platform/d1
 import server/platform/log
 import server/platform/promise.{type Promise}
 import server/platform/r2.{type Body, type Bucket, type Stored, Stored}
 
 // 1 回の実行で確かめる長さ
-const range_bytes = 524_288
+const range_bytes = 1_048_576
 
 const content_type = "image/gif"
 
@@ -38,34 +39,43 @@ pub fn key(id: ImageId) -> String {
   key_prefix <> image_id.to_string(id) <> ".gif"
 }
 
-/// 自分を呼ぶ入口。1 回呼ぶごとに、別の実行になる。
-/// 別の実行には Gleam の値を渡せないので、文字列で渡し、文字列を受け取る
 pub type Steps {
   Steps(
-    /// 別の実行で、このモジュールの関数 check_range を呼び、その結果を返す
-    check_range: fn(String) -> Promise(String),
-    /// 別の実行で、このモジュールの関数 copy を呼び、その結果を返す
-    copy: fn(String) -> Promise(String),
+    /// 別の実行で、このモジュールの関数 check_range を呼ぶ
+    check_range: Step,
+    /// 別の実行で、このモジュールの関数 copy を呼ぶ
+    copy: Step,
   )
 }
 
-/// 届いた body を置く処理を作る。now は、呼んだ時点の、1970 年からの秒数（UTC）を返す関数。
+/// 検査前の bucket に置いた画像。put が作り、別の実行には文字列で渡して、upload_decoder で読む
+pub opaque type Upload {
+  Upload(key: String, stored: Stored)
+}
+
+/// 届いた body を、読まずに検査前の bucket に置く。同じ ID で送り直すと、置き換わる
+pub fn put(
+  uploads: Bucket,
+  id: ImageId,
+  body: Body,
+) -> Promise(Result(Upload, String)) {
+  let key = key(id)
+  use stored <- promise.map(r2.replace(uploads, key, body, content_type:))
+  use stored <- result.map(stored)
+  Upload(key:, stored:)
+}
+
+/// 検査前の画像を確かめて、公開用に写す処理を作る。now は、呼んだ時点の、1970 年からの秒数（UTC）を返す関数。
 /// 返す関数に渡す request の bytes には、確かめ済みの Content-Length の値を入れる。
 /// R2 か自分の呼び出しが失敗すると、検査前の画像は残るが、同じ ID で送り直すと置き換わる
 pub fn store(
-  body: Body,
+  upload: Upload,
   uploads uploads: Bucket,
   images images: Bucket,
   steps steps: Steps,
   now now: fn() -> Int,
 ) -> Store {
   fn(id: ImageId, request: record.Request, check_run) {
-    let key = key(id)
-    use stored <- promise.try(
-      r2.replace(uploads, key, body, content_type:)
-      |> promise.map_error(StoreFailed),
-    )
-    let upload = Upload(key:, stored:)
     use result <- promise.chain(check_and_copy(
       upload,
       id,
@@ -80,7 +90,7 @@ pub fn store(
       Error(StoreFailed(reason: _)) | Error(Interrupted(error: _)) ->
         promise.resolve(result)
       Ok(_) | Error(InvalidGif) | Error(SizeMismatch) | Error(ImageExists) -> {
-        use Nil <- promise.map(delete_upload(uploads, key, check_run))
+        use Nil <- promise.map(delete_upload(uploads, upload.key, check_run))
         result
       }
     }
@@ -194,9 +204,9 @@ fn delete_upload(
   }
 }
 
-/// 続きを 1 つの範囲だけ確かめる。Worker が自分を呼ぶときだけ使い、外から届いた値を input に渡さない
+/// 続きを 1 つの範囲だけ確かめる
 pub fn check_range(uploads: Bucket, input: String) -> Promise(String) {
-  use Check(upload:, progress:) <- answer(input, check_decoder())
+  use Check(upload:, progress:) <- step.answer(input, check_decoder())
   let Upload(key:, stored:) = upload
   let offset = progress.offset
   let length = int.min(range_bytes, stored.size - offset)
@@ -211,14 +221,13 @@ pub fn check_range(uploads: Bucket, input: String) -> Promise(String) {
   }
 }
 
-/// 公開用の bucket に写す。同じキーの画像があれば、置かない。
-/// Worker が自分を呼ぶときだけ使い、外から届いた値を input に渡さない
+/// 公開用の bucket に写す。同じキーの画像があれば、置かない
 pub fn copy(
   from uploads: Bucket,
   to images: Bucket,
   input input: String,
 ) -> Promise(String) {
-  use Copy(upload:, image_key:, metadata:) <- answer(input, copy_decoder())
+  use Copy(upload:, image_key:, metadata:) <- step.answer(input, copy_decoder())
   let Upload(key:, stored:) = upload
   use body <- promise.try(r2.open(uploads, key, stored))
   use is_copied <- promise.map(r2.create(
@@ -237,10 +246,6 @@ fn log_invalid(error: GifError) -> Nil {
 
 // ここから下は、自分を呼ぶときに渡す文字列と、返る文字列の形
 
-type Upload {
-  Upload(key: String, stored: Stored)
-}
-
 type Check {
   Check(upload: Upload, progress: Progress)
 }
@@ -250,40 +255,11 @@ type Copy {
 }
 
 fn call(
-  step: fn(String) -> Promise(String),
+  step: Step,
   input: Json,
   decoder: Decoder(a),
 ) -> Promise(Result(a, StoreError)) {
-  let run = fn() {
-    use output <- promise.map(step(json.to_string(input)))
-    case json.parse(output, answer_decoder(decoder)) {
-      Ok(answer) -> answer
-      Error(_) -> Error("自分を呼んだ結果の形が違う")
-    }
-  }
-  promise.attempt(run, Error) |> promise.map_error(StoreFailed)
-}
-
-fn answer(
-  input: String,
-  decoder: Decoder(a),
-  run: fn(a) -> Promise(Result(Json, String)),
-) -> Promise(String) {
-  use answer <- promise.map(case json.parse(input, decoder) {
-    Ok(input) -> run(input)
-    Error(_) -> promise.resolve(Error("自分を呼んだ値の形が違う"))
-  })
-  let field = case answer {
-    Ok(value) -> #("done", value)
-    Error(reason) -> #("failed", json.string(reason))
-  }
-  json.to_string(json.object([field]))
-}
-
-fn answer_decoder(decoder: Decoder(a)) -> Decoder(Result(a, String)) {
-  decode.one_of(decode.at(["done"], decoder) |> decode.map(Ok), or: [
-    decode.at(["failed"], decode.string) |> decode.map(Error),
-  ])
+  step.call(step, input, decoder) |> promise.map_error(StoreFailed)
 }
 
 fn check_to_json(check: Check) -> Json {
@@ -321,7 +297,7 @@ fn copy_decoder() -> Decoder(Copy) {
   decode.success(Copy(upload:, image_key:, metadata: dict.to_list(metadata)))
 }
 
-fn upload_to_json(upload: Upload) -> Json {
+pub fn upload_to_json(upload: Upload) -> Json {
   let Upload(key:, stored: Stored(etag:, version:, size:)) = upload
   json.object([
     #("key", json.string(key)),
@@ -331,7 +307,7 @@ fn upload_to_json(upload: Upload) -> Json {
   ])
 }
 
-fn upload_decoder() -> Decoder(Upload) {
+pub fn upload_decoder() -> Decoder(Upload) {
   use key <- decode.field("key", decode.string)
   use etag <- decode.field("etag", decode.string)
   use version <- decode.field("version", decode.string)
