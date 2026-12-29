@@ -645,6 +645,14 @@ test("2 つの Worker の IMAGES が、同じ bucket でなければ断る", asy
   await assert.rejects(check("lgiftm-api", { VERSION, IMAGES: VERSION }), /IMAGES がない/);
 });
 
+const createHeaders = (source: string) => `/*
+  Content-Security-Policy: default-src 'none'; img-src ${source}; script-src 'self'
+`;
+
+// ログインに使う URL など、ほかのホスト名があってもよい
+const createScript = (origin: string) =>
+  `const login = "https://github.com/login/oauth/authorize"; const createUrl = (id) => \`${origin}/i/\` + id + \`.gif\`;`;
+
 test("静的アセットを使う Worker のビルドに、画面とヘッダーがなければ断る", async () => {
   const output = await build("production", NAMES);
   const folder = join(output, "workers/0");
@@ -656,6 +664,55 @@ test("静的アセットを使う Worker のビルドに、画面とヘッダー
   await mkdir(join(folder, "assets"));
   await writeFile(join(folder, "assets/index.html"), "");
   await assert.rejects(checkBuild(output, "lgiftm-api"), /_headers がない/);
-  await writeFile(join(folder, "assets/_headers"), "");
+  await writeFile(join(folder, "assets/_headers"), createHeaders("https://img.lgiftm.app"));
+  await mkdir(join(folder, "assets/assets"));
+  await writeFile(join(folder, "assets/assets/index.js"), createScript("https://img.lgiftm.app"));
   await checkBuild(output, "lgiftm-api");
+});
+
+test("画面のヘッダーの画像のホスト名と、JavaScript の画像の URL が、その環境のものだけでなければ断る", async () => {
+  const staging = "https://img-staging.lgiftm.app";
+  const production = "https://img.lgiftm.app";
+  const productionNames = ["lgiftm-api", "lgiftm-img"] as const;
+  const stagingNames = ["lgiftm-api-staging", "lgiftm-img-staging"] as const;
+  const right = [createScript(production)];
+  for (const [mode, names, headers, scripts, error] of [
+    ["production", productionNames, createHeaders(production), right, undefined],
+    ["production", productionNames, createHeaders(production), ["", createScript(production)], undefined],
+    ["staging", stagingNames, createHeaders(staging), [createScript(staging)], undefined],
+    ["production", productionNames, createHeaders(staging), right, /img-src が/],
+    ["staging", stagingNames, createHeaders(production), [createScript(staging)], /img-src が/],
+    ["production", productionNames, createHeaders(`${production} ${staging}`), right, /img-src が/],
+    ["production", productionNames, createHeaders(`${production}.example`), right, /img-src が/],
+    ["production", productionNames, createHeaders("*"), right, /img-src が/],
+    ["production", productionNames, createHeaders(production) + createHeaders(staging), right, /img-src が/],
+    ["production", productionNames, "", right, /img-src が/],
+    ["production", productionNames, createHeaders(production), [createScript(staging)], /JavaScript に/],
+    ["staging", stagingNames, createHeaders(staging), [createScript(production)], /JavaScript に/],
+    ["production", productionNames, createHeaders(production), [...right, createScript(staging)], /JavaScript に/],
+    [
+      "production",
+      productionNames,
+      createHeaders(production),
+      [createScript(`${production}.example`)],
+      /JavaScript に/,
+    ],
+    ["production", productionNames, createHeaders(production), [createScript(`${production}/`)], /JavaScript に/],
+    ["production", productionNames, createHeaders(production), [createScript("https://lgiftm.app")], /JavaScript に/],
+    ["production", productionNames, createHeaders(production), [], /JavaScript に/],
+  ] as const) {
+    const output = await build(mode, [...names]);
+    const folder = join(output, "workers/0");
+    await writeFile(
+      join(folder, "worker.config.json"),
+      JSON.stringify({ name: names[0], env: { VERSION, IMAGES }, assets: {} }),
+    );
+    await mkdir(join(folder, "assets/assets"), { recursive: true });
+    await writeFile(join(folder, "assets/index.html"), "");
+    await writeFile(join(folder, "assets/_headers"), headers);
+    await Promise.all(scripts.map((script, i) => writeFile(join(folder, `assets/assets/${i}.js`), script)));
+    const checking = checkBuild(output, names[0]);
+    if (error === undefined) await checking;
+    else await assert.rejects(checking, error, `${headers}${scripts.join()}`);
+  }
 });
