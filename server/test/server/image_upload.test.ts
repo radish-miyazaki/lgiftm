@@ -11,13 +11,11 @@ import {
   type Steps,
   storeGif,
   type UploadBucket,
-} from "../../build/dev/javascript/server/server/image_upload.ts";
-import {
   UploadError$isImageExists,
   UploadError$isInvalidGif,
   UploadError$isInvalidSize,
   UploadError$isSizeMismatch,
-} from "../../build/dev/javascript/server/server/upload.mjs";
+} from "./image_upload.ts";
 
 // 本物の bucket も渡せることを、型で確かめる
 export const acceptUploads = (bucket: R2Bucket): UploadBucket => bucket;
