@@ -4,7 +4,7 @@ import gleam/bytes_tree
 import gleam/int
 import gleam/list
 import gleam/result
-import server/gif
+import server/image/gif
 
 const loop = <<0x21, 0xff, 11, "NETSCAPE2.0", 3, 1, 0, 0, 0>>
 

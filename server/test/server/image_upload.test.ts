@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { Result$Error$0, Result$isOk, Result$Ok$0 } from "../../build/dev/javascript/server/gleam.mjs";
-import { frame_count, height, width } from "../../build/dev/javascript/server/server/gif.mjs";
+import { frame_count, height, width } from "../../build/dev/javascript/server/server/image/gif.mjs";
 import {
   checkRange,
   type PublicBucket,

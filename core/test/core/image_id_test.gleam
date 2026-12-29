@@ -23,3 +23,14 @@ pub fn rejects_other_texts_test() {
   ])
   assert image_id.parse(text) == Error(Nil)
 }
+
+pub fn create_test() {
+  let create = fn(byte) { image_id.create(fn() { byte }) |> image_id.to_string }
+  assert create(0) == "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+  assert create(25) == "zzzzzzzzzzzzzzzzzzzzzzzzzz"
+  assert create(31) == "55555555555555555555555555"
+  assert create(32) == create(0)
+  assert create(255) == create(31)
+  assert image_id.parse(create(255)) |> result.map(image_id.to_string)
+    == Ok(create(255))
+}

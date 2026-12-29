@@ -7,12 +7,13 @@ import gleam/int
 import gleam/option.{type Option}
 import gleam/result
 import server/image/publication.{
-  type Reservation, type ReservationError, type RunError, NotConfigured,
-  ReservationFailed, RunFailed,
+  type CompletionError, type Reservation, type ReservationError, type RunError,
+  CompletionFailed, Deleted, NotConfigured, ReservationFailed, RunFailed,
 }
+import server/image/state.{type State}
 import server/platform/d1.{
-  type BatchError, type Database, type Value, Integer, Statement, Text,
-  UnexpectedRows,
+  type BatchError, type Database, type Statement, type Value, Integer, Statement,
+  Text, UnexpectedRows,
 }
 import server/platform/promise.{type Promise}
 
@@ -74,7 +75,7 @@ pub fn reserve(
       [id_value(id), Integer(bytes)],
     ),
     Statement(
-      "SELECT id, state, bytes FROM images WHERE account_id = ?1 AND request_key = ?2",
+      "SELECT id, state, phrase, bytes FROM images WHERE account_id = ?1 AND request_key = ?2",
       [Integer(account_id), Text(request_key)],
     ),
     Statement(
@@ -106,7 +107,7 @@ pub fn reserve(
       publication.resume(
         id:,
         state: image.state,
-        is_same_size: image.bytes == bytes,
+        is_same_image: image.phrase == phrase && image.bytes == bytes,
         is_allowed:,
         is_stopped:,
       )
@@ -117,14 +118,15 @@ pub fn reserve(
 }
 
 type Reserved {
-  Reserved(id: String, state: String, bytes: Int)
+  Reserved(id: String, state: State, phrase: String, bytes: Int)
 }
 
 fn reserved_decoder() -> Decoder(Reserved) {
   use id <- decode.field("id", decode.string)
-  use state <- decode.field("state", decode.string)
+  use state <- decode.field("state", state.decoder())
+  use phrase <- decode.field("phrase", decode.string)
   use bytes <- decode.field("bytes", decode.int)
-  decode.success(Reserved(id:, state:, bytes:))
+  decode.success(Reserved(id:, state:, phrase:, bytes:))
 }
 
 type Status {
@@ -184,21 +186,18 @@ pub fn start_run(
   case run {
     Ok(#(True, _)) -> Ok(Nil)
     Ok(#(False, [Running(state:, run:), ..])) ->
-      Error(publication.refuse_run(
-        is_preparing: state == "preparing",
-        is_running: option.is_some(run),
-      ))
+      Error(publication.refuse_run(state:, is_running: option.is_some(run)))
     Ok(#(False, [])) -> Error(publication.NotPreparing)
     Error(error) -> Error(RunFailed(error:))
   }
 }
 
 type Running {
-  Running(state: String, run: Option(String))
+  Running(state: State, run: Option(String))
 }
 
 fn running_decoder() -> Decoder(Running) {
-  use state <- decode.field("state", decode.string)
+  use state <- decode.field("state", state.decoder())
   use run <- decode.field("run", decode.optional(decode.string))
   decode.success(Running(state:, run:))
 }
@@ -217,9 +216,8 @@ pub fn end_run(
   d1.batch(database, [statement], decode.success(Nil))
 }
 
-/// 公開中にできたか、すでに公開中なら True を返す。
-/// 許可が外れたか、発行が止まったか、削除か別の実行が始まっていたら、公開にしない。
-/// 別の実行が同じ画像を公開することがあるので、False でも、公開用の bucket の画像を消してはいけない
+/// 公開中にする。許可が外れたか、発行が止まったか、削除か別の実行が始まっていたら、公開にしない。
+/// 別の実行が同じ画像を公開することがあるので、失敗しても、公開用の bucket の画像を消してはいけない
 pub fn publish(
   database: Database,
   id: ImageId,
@@ -228,7 +226,7 @@ pub fn publish(
   height height: Int,
   frame_count frame_count: Int,
   now now: Int,
-) -> Promise(Result(Bool, BatchError)) {
+) -> Promise(Result(Nil, CompletionError)) {
   let statements = [
     Statement(
       "UPDATE images
@@ -246,11 +244,56 @@ pub fn publish(
         Integer(now),
       ],
     ),
-    Statement("SELECT id FROM images WHERE id = ?1 AND state = 'published'", [
-      id_value(id),
-    ]),
+    attempt_statement(id, run_id),
   ]
-  d1.batch(database, statements, decode.at([1], has_rows()))
+  let decoder = decode.at([1], decode.list(attempt_decoder()))
+  use attempts <- promise.map(d1.batch(database, statements, decoder))
+  case attempts {
+    Ok([Attempt(state:, is_current:, is_allowed:), ..]) ->
+      publication.complete(state:, is_current:, is_allowed:)
+    Ok([]) -> Error(Deleted)
+    Error(error) -> Error(CompletionFailed(error:))
+  }
+}
+
+/// この実行を続けてよいかを確かめる。公開用の bucket に写す前と、検査前の画像を消す前に呼ぶ
+pub fn check_run(
+  database: Database,
+  id: ImageId,
+  run_id run_id: String,
+) -> Promise(Result(Nil, CompletionError)) {
+  let decoder = decode.at([0], decode.list(attempt_decoder()))
+  use attempts <- promise.map(d1.batch(
+    database,
+    [attempt_statement(id, run_id)],
+    decoder,
+  ))
+  case attempts {
+    Ok([Attempt(state:, is_current:, is_allowed: _), ..]) ->
+      publication.check_run(state:, is_current:)
+    Ok([]) -> Error(Deleted)
+    Error(error) -> Error(CompletionFailed(error:))
+  }
+}
+
+type Attempt {
+  Attempt(state: State, is_current: Bool, is_allowed: Bool)
+}
+
+fn attempt_statement(id: ImageId, run_id: String) -> Statement {
+  Statement(
+    "SELECT images.state, images.run IS ?2 AS is_current, accounts.is_allowed
+       FROM images JOIN accounts ON accounts.id = images.account_id
+       WHERE images.id = ?1",
+    [id_value(id), Text(run_id)],
+  )
+}
+
+fn attempt_decoder() -> Decoder(Attempt) {
+  use state <- decode.field("state", state.decoder())
+  use is_current <- decode.field("is_current", flag_decoder())
+  use is_allowed <- decode.field("is_allowed", flag_decoder())
+  decode.success(Attempt(state:, is_current:, is_allowed:))
 }
 
 /// 確かめて断った画像を、片付ける状態にする

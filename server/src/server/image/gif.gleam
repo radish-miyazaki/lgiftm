@@ -137,7 +137,7 @@ fn check_frame_areas(
 /// progress の続きから、ブロックの並びを読む。
 /// 小さいコマを大量に並べたファイルで時間を使わないように、コマが max_frames を超えたら、残りは読まない。
 /// 遅延時間、LZW の最小符号サイズ、フラグの予約ビットなど、並びに関わらない値は見ない
-@external(javascript, "./gif_ffi.ts", "read")
+@external(javascript, "../gif_ffi.ts", "read")
 @internal
 pub fn read(
   bytes: BitArray,

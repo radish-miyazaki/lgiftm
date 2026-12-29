@@ -1,33 +1,42 @@
 import core/image_id.{type ImageId}
-import server/image/publication
+import gleam/list
+import server/image/publication.{
+  Deleted, PermissionLost, PublishingStopped, TakenOver,
+}
+import server/image/state.{
+  type State, Deleting, Preparing, Published, Resuming, Stopped, Stopping,
+}
+
+// 発行が終わった後の状態
+const completed_states = [Published, Stopping, Stopped, Resuming]
 
 fn id() -> ImageId {
   let assert Ok(id) = image_id.parse("abcdefghijklmnopqrstuvwxyz")
   id
 }
 
-fn resume(state: String) {
+fn resume(state: State) {
   publication.resume(
     id: id(),
     state:,
-    is_same_size: True,
+    is_same_image: True,
     is_allowed: True,
     is_stopped: False,
   )
 }
 
 pub fn resume_test() {
-  assert resume("preparing") == Ok(publication.Prepared(id: id()))
-  assert resume("published") == Ok(publication.AlreadyPublished(id: id()))
-  assert resume("stopped") == Ok(publication.AlreadyPublished(id: id()))
-  assert resume("deleting") == Error(publication.KeyUsed)
+  assert resume(Preparing) == Ok(publication.Prepared(id: id()))
+  assert resume(Deleting) == Error(publication.KeyUsed)
+  use state <- list.each(completed_states)
+  assert resume(state) == Ok(publication.AlreadyPublished(id: id()))
 }
 
-pub fn resume_with_another_size_test() {
+pub fn resume_with_another_image_test() {
   assert publication.resume(
       id: id(),
-      state: "published",
-      is_same_size: False,
+      state: Published,
+      is_same_image: False,
       is_allowed: True,
       is_stopped: False,
     )
@@ -40,14 +49,14 @@ pub fn resume_when_not_allowed_or_stopped_test() {
     publication.resume(
       id: id(),
       state:,
-      is_same_size: True,
+      is_same_image: True,
       is_allowed:,
       is_stopped:,
     )
   }
-  assert resume("preparing", False, True) == Error(publication.NotAllowed)
-  assert resume("preparing", True, True) == Error(publication.Stopped)
-  assert resume("published", False, True)
+  assert resume(Preparing, False, True) == Error(publication.NotAllowed)
+  assert resume(Preparing, True, True) == Error(publication.Stopped)
+  assert resume(Published, False, True)
     == Ok(publication.AlreadyPublished(id: id()))
 }
 
@@ -59,10 +68,29 @@ pub fn refuse_test() {
 }
 
 pub fn refuse_run_test() {
-  assert publication.refuse_run(is_preparing: False, is_running: True)
-    == publication.NotPreparing
-  assert publication.refuse_run(is_preparing: True, is_running: False)
+  assert publication.refuse_run(Preparing, is_running: False)
     == publication.TooManyTries
-  assert publication.refuse_run(is_preparing: True, is_running: True)
+  assert publication.refuse_run(Preparing, is_running: True)
     == publication.Running
+  use state <- list.each([Deleting, ..completed_states])
+  assert publication.refuse_run(state, is_running: True)
+    == publication.NotPreparing
+}
+
+pub fn check_run_test() {
+  assert publication.check_run(Preparing, is_current: True) == Ok(Nil)
+  assert publication.check_run(Preparing, is_current: False) == Error(TakenOver)
+  assert publication.check_run(Deleting, is_current: True) == Error(Deleted)
+  use state <- list.each(completed_states)
+  assert publication.check_run(state, is_current: True) == Error(TakenOver)
+}
+
+pub fn complete_test() {
+  let complete = publication.complete
+  assert complete(Preparing, False, False) == Error(TakenOver)
+  assert complete(Preparing, True, False) == Error(PermissionLost)
+  assert complete(Preparing, True, True) == Error(PublishingStopped)
+  assert complete(Deleting, True, True) == Error(Deleted)
+  use state <- list.each(completed_states)
+  assert complete(state, False, False) == Ok(Nil)
 }

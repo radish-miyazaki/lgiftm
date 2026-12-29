@@ -13,7 +13,7 @@ import {
   Progress$Progress$width,
   type Progress$,
   start,
-} from "./gif.mjs";
+} from "./image/gif.mjs";
 import {
   check_size,
   type UploadError$,
