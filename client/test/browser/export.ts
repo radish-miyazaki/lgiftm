@@ -2,11 +2,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
-import { type Browser, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
+import { type Browser, type BrowserType, chromium, firefox, type Locator, type Page, webkit } from "playwright-core";
 import { start } from "../../../server/test/server/build_output.ts";
 import * as login_failure from "../../build/dev/javascript/core/core/login_failure.mjs";
 import * as publish_failure from "../../build/dev/javascript/core/core/publish_failure.mjs";
 import * as account from "../../build/dev/javascript/client/client/account.mjs";
+import { closed } from "../../build/dev/javascript/client/client/gallery.mjs";
 import * as screen from "../../build/dev/javascript/client/client/page.mjs";
 import * as open_error from "../../build/dev/javascript/client/client/platform/open_error.mjs";
 import {
@@ -152,69 +153,104 @@ function createScreens(): string[] {
     screen.Notice$FailedToStartLogin(),
     screen.Notice$FailedToLogOut(),
   ];
-  const image = Option$Some(screen.Image$Still("長い名前のスクリーンショット 2026-12-29.png"));
+  // 名前が短いと、上の帯が画面からはみ出しても見つけられない
+  const image = Option$Some(screen.Image$Still(`${"とても長い名前".repeat(10)} 2026-12-29.png`));
   return [
-    ...notices.map((notice) => screen.Model$Model(image, Option$Some(notice), account.Account$LoggedIn())),
+    ...notices.map((notice) => screen.Model$Model(image, Option$Some(notice), account.Account$LoggedIn(), closed)),
     ...[account.Account$LoggedOut(), account.Account$LoggedIn()].map((state) =>
-      screen.Model$Model(Option$None(), Option$None(), state),
+      screen.Model$Model(Option$None(), Option$None(), state, closed),
     ),
   ].map((model) => to_string(screen.view(model)));
 }
 
-// 画面の HTML を順に出し、途中で折り返した言葉と、助詞などで始まる行と、画面からはみ出すか重なった部品を返す
-const findBrokenLayouts = (page: Page, screens: string[]) =>
-  page.evaluate((screens) => {
-    const problems: string[] = [];
-    // Firefox は x と width を別々に丸めるので、足した right が 0.0001px ほどずれる。
-    // 部品の位置は 1/60px か 1/64px の単位で決まるので、重なりとはみ出しは、この幅より必ず大きい
-    const rounding = 0.01;
-    for (const screen of screens) {
-      document.querySelector("#app")!.innerHTML = screen;
-      const texts = document.createTreeWalker(document.querySelector("#app")!, NodeFilter.SHOW_TEXT);
-      while (texts.nextNode()) {
-        const { currentNode: node } = texts;
-        // URL とファイル名は、どこで折り返してもよい
-        if (/\.(gif|png)$/.test(node.nodeValue!)) continue;
-        // 空白と wbr と、「 の前だけで折り返す。wbr の前後は、別のノードになっている
-        for (const word of node.nodeValue!.matchAll(/「?[^ 「]+/g)) {
-          const range = document.createRange();
-          range.setStart(node, word.index);
-          range.setEnd(node, word.index + word[0].length);
-          const lines = [...range.getClientRects()];
-          if (lines.some((line, index) => index > 0 && line.left < lines[index - 1]!.right - 1)) problems.push(word[0]);
-        }
-      }
-      for (const paragraph of document.querySelectorAll("p")) {
-        const letters = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
-        let bottom = Infinity;
-        while (letters.nextNode()) {
-          const { currentNode: node } = letters;
-          for (const { 0: letter, index } of node.nodeValue!.matchAll(/./gu)) {
+// 途中で折り返した言葉と、助詞などで始まる行と、画面からはみ出すか重なった部品を返す。screens を渡すと、その HTML を順に出して調べる。
+// 文字を大きくすると、長い言葉は 1 行に入らないので、部品だけを調べる
+const findBrokenLayouts = (page: Page, screens?: string[], findsBrokenWords = true) =>
+  page.evaluate(
+    ([screens, findsBrokenWords]) => {
+      const problems: string[] = [];
+      // Firefox は x と width を別々に丸めるので、足した right が 0.0001px ほどずれる。
+      // 部品の位置は 1/60px か 1/64px の単位で決まるので、重なりとはみ出しは、この幅より必ず大きい
+      const rounding = 0.01;
+      for (const screen of screens ?? [undefined]) {
+        if (screen !== undefined) document.querySelector("#app")!.innerHTML = screen;
+        const texts = document.createTreeWalker(document.querySelector("#app")!, NodeFilter.SHOW_TEXT);
+        while (findsBrokenWords && texts.nextNode()) {
+          const { currentNode: node } = texts;
+          // URL とファイル名は、どこで折り返してもよい
+          if (/\.(gif|png)$/.test(node.nodeValue!)) continue;
+          // 空白と wbr と、「 の前だけで折り返す。wbr の前後は、別のノードになっている
+          for (const word of node.nodeValue!.matchAll(/「?[^ 「]+/g)) {
             const range = document.createRange();
-            range.setStart(node, index);
-            range.setEnd(node, index + letter.length);
-            const box = range.getBoundingClientRect();
-            if (box.width === 0) continue;
-            if (box.top >= bottom && /[をのは、。」）]/.test(letter)) problems.push(node.nodeValue!.slice(index));
-            bottom = box.bottom - 1;
+            range.setStart(node, word.index);
+            range.setEnd(node, word.index + word[0].length);
+            const lines = [...range.getClientRects()];
+            if (lines.some((line, index) => index > 0 && line.left < lines[index - 1]!.right - 1))
+              problems.push(word[0]);
           }
         }
-      }
-      for (const selector of ["header.bar", ".notice", ".actions"]) {
-        let left = 0;
-        for (const part of document.querySelectorAll(`${selector} > :not(h1)`)) {
-          const box = part.getBoundingClientRect();
-          if (box.width === 0) continue;
-          const isStacked = selector === ".notice" && getComputedStyle(part.parentElement!).flexDirection === "column";
-          const isOverlapped = box.left < (isStacked ? 0 : left) - rounding;
-          if (isOverlapped || box.right > innerWidth + rounding) problems.push(part.outerHTML);
-          left = box.right;
+        for (const paragraph of findsBrokenWords ? document.querySelectorAll("p") : []) {
+          const letters = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+          let bottom = Infinity;
+          while (letters.nextNode()) {
+            const { currentNode: node } = letters;
+            for (const { 0: letter, index } of node.nodeValue!.matchAll(/./gu)) {
+              const range = document.createRange();
+              range.setStart(node, index);
+              range.setEnd(node, index + letter.length);
+              const box = range.getBoundingClientRect();
+              if (box.width === 0) continue;
+              if (box.top >= bottom && /[をのは、。」）]/.test(letter)) problems.push(node.nodeValue!.slice(index));
+              bottom = box.bottom - 1;
+            }
+          }
+        }
+        for (const row of document.querySelectorAll("#app, header.bar, .buttons, .notice, .actions, li")) {
+          const parts = [...row.querySelectorAll(":scope > :not(h1, dialog)")];
+          const { bottom } = row.getBoundingClientRect();
+          const boxes = parts.map((part) => part.getBoundingClientRect());
+          for (const [index, box] of boxes.entries()) {
+            const isOverlapped = boxes
+              .slice(0, index)
+              .some(
+                (other) =>
+                  other.left < box.right - rounding &&
+                  box.left < other.right - rounding &&
+                  other.top < box.bottom - rounding &&
+                  box.top < other.bottom - rounding,
+              );
+            const isOutside = box.left < 0 || box.right > innerWidth + rounding || box.bottom > bottom + 1;
+            if (box.width > 0 && (isOverlapped || isOutside)) {
+              problems.push(parts[index]!.outerHTML);
+            }
+          }
+        }
+        for (const box of document.querySelectorAll("html, .scroll")) {
+          if (box.scrollWidth > box.clientWidth) problems.push(box.outerHTML);
         }
       }
-      if (document.documentElement.scrollWidth > innerWidth) problems.push(screen);
-    }
-    return problems;
-  }, screens);
+      return problems;
+    },
+    [screens, findsBrokenWords] as const,
+  );
+
+// 並びが変わる幅の前後で、文字を 2 倍にして調べる
+async function findBrokenLargeLayouts(page: Page, screens?: string[]): Promise<string[]> {
+  const problems: string[] = [];
+  const setFontSize = (size: string) => page.evaluate((size) => (document.documentElement.style.fontSize = size), size);
+  await setFontSize("200%");
+  for (const width of [320, 390, 640, 641, 700, 768]) {
+    await page.setViewportSize({ width, height: 844 });
+    problems.push(...(await findBrokenLayouts(page, screens, false)));
+  }
+  await setFontSize("");
+  // ブラウザの設定で文字を 2 倍にすると、幅の条件の rem も 2 倍になり、幅が半分の画面と同じ並びになる
+  for (const width of [160, 195]) {
+    await page.setViewportSize({ width, height: 422 });
+    problems.push(...(await findBrokenLayouts(page, screens, false)));
+  }
+  return problems;
+}
 
 async function exportGif(page: Page): Promise<Buffer> {
   await page.getByRole("button", { name: "GIF を作成" }).click();
@@ -408,6 +444,7 @@ for (const [type, viewports] of [
         await page.setViewportSize({ width, height: 844 });
         assert.deepEqual(await findBrokenLayouts(page, screens), [], String(width));
       }
+      assert.deepEqual(await findBrokenLargeLayouts(page, screens), []);
       assert.deepEqual(problems, []);
       await page.close();
     });
@@ -539,6 +576,119 @@ for (const [type, viewports] of [
       );
       await checkLayout(true);
       assert.deepEqual(sent, Array(2).fill("POST /api/images lgtm image/gif"));
+      await page.close();
+    });
+
+    // 本物の画像のホスト名は外から開けないので、応答だけを偽物にする
+    async function openGallery(reducedMotion: "reduce" | "no-preference") {
+      const { page, problems } = await openPage(browser, PC, reducedMotion);
+      const toId = (index: number) => String(index).padStart(26, "0");
+      // 10 枚と 1 枚に分け、2 枚目は停止中にする
+      const images = Array.from({ length: 11 }, (_, index) => ({
+        id: toId(index),
+        url: `https://img-staging.lgiftm.app/i/${toId(index)}.gif`,
+        phrase: "looks-good",
+        published_at: 1_800_000_000 - index,
+        is_stopped: index === 1,
+      }));
+      const pages = new Map([
+        [null, { images: images.slice(0, 10), next: "a.b" }],
+        ["a.b", { images: images.slice(10), next: null }],
+      ]);
+      const loaded: string[] = [];
+      await page.route("**/api/auth/session", (route) => route.fulfill({ json: { is_logged_in: true } }));
+      await page.route(/\/api\/images(\?|$)/, (route) =>
+        route.fulfill({ json: pages.get(new URL(route.request().url()).searchParams.get("after")) }),
+      );
+      await page.route("https://img-staging.lgiftm.app/**", (route) => {
+        loaded.push(route.request().url());
+        return route.fulfill({ contentType: "image/gif", body: gif.buffer });
+      });
+      await page.evaluate(() => localStorage.setItem("login", "1"));
+      await page.reload();
+      return { page, problems, loaded, images };
+    }
+
+    test("公開した画像の一覧を、キーボードで開いて続きを読み、閉じると元のボタンに戻る", async () => {
+      const { page, problems, loaded, images } = await openGallery("no-preference");
+      await open(page, gif);
+      const opener = page.locator("#app > header").getByRole("button", { name: "公開した画像" });
+      await opener.press("Enter");
+      const rows = page.locator("dialog li");
+      await rows.nth(9).waitFor();
+      const isFocused = (locator: Locator) => locator.evaluate((element) => element === document.activeElement);
+      // Enter キーを押し続けても閉じないように、「閉じる」でなく一覧に移る
+      const list = page.locator("#gallery-list");
+      assert.equal(await isFocused(list), true);
+      const more = page.getByRole("button", { name: "もっと見る" });
+      await more.press("Enter");
+      await rows.nth(10).waitFor();
+      assert.equal(await more.count(), 0);
+      // 押したボタンが消えても、キーボードでスクロールできる
+      assert.equal(await isFocused(list), true);
+
+      // 画面に入ると画像を読み込む。停止中の画像は読み込まない
+      await rows.nth(10).scrollIntoViewIfNeeded();
+      await rows
+        .nth(10)
+        .locator("img")
+        .evaluate(async (image) => {
+          if (image instanceof HTMLImageElement) await image.decode();
+        });
+      assert.ok(loaded.includes(images[10]!.url));
+      assert.ok(!loaded.includes(images[1]!.url));
+      assert.equal(await rows.nth(1).getByText("停止中").count(), 1);
+
+      for (const width of [320, 390, 640, 641, 1440]) {
+        await page.setViewportSize({ width, height: 844 });
+        assert.deepEqual(await findBrokenLayouts(page), [], String(width));
+        assert.deepEqual(await measureOverflow(page), [0, 0], String(width));
+      }
+      assert.deepEqual(await findBrokenLargeLayouts(page), []);
+
+      assert.equal(await isFocused(opener), false);
+      await page.keyboard.press("Escape");
+      await rows.first().waitFor({ state: "detached" });
+      assert.equal(await isFocused(opener), true);
+      // 閉じた後も、もう一度開いて、初めから読める
+      await opener.press("Enter");
+      await rows.nth(9).waitFor();
+      assert.equal(await rows.count(), 10);
+      await page.getByRole("button", { name: "閉じる" }).press("Enter");
+      await rows.first().waitFor({ state: "detached" });
+      assert.equal(await isFocused(opener), true);
+      // 開いていた画像と、書き出しのボタンは、そのまま残る
+      await page.getByRole("button", { name: "GIF を作成" }).waitFor();
+      assert.deepEqual(problems, []);
+      await page.close();
+    });
+
+    test("一覧を読み込めなくても、キーボードだけで読み直し、画像を読み込めなければ知らせる", async () => {
+      const { page, images } = await openGallery("no-preference");
+      const answers = [{ status: 500 }, { json: { images: images.slice(0, 10), next: "a.b" } }];
+      await page.route(images[0]!.url, (route) => route.fulfill({ status: 404 }));
+      await page.route(/\/api\/images$/, (route) => route.fulfill(answers.shift()!));
+      await page.getByRole("button", { name: "公開した画像" }).press("Enter");
+      await page.getByRole("button", { name: "もう一度読み込む" }).press("Enter");
+      await page.locator("dialog li").getByText("表示できません").waitFor();
+      // 「もっと見る」が画面の外に出るので、フォーカスは一覧に移る
+      await page.getByRole("button", { name: "もっと見る" }).waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "gallery-list");
+      await page.close();
+    });
+
+    test("動きを減らす設定の人には、一覧の画像を自動で読み込まない", async () => {
+      const { page, problems, loaded } = await openGallery("reduce");
+      await page.getByRole("button", { name: "公開した画像" }).click();
+      const links = page.locator("dialog li").getByRole("link", { name: / の Looks good の画像を表示$/ });
+      await links.first().waitFor();
+      assert.equal(await links.count(), 9);
+      for (const width of [320, 390, 1440]) {
+        await page.setViewportSize({ width, height: 844 });
+        assert.deepEqual(await findBrokenLayouts(page), [], String(width));
+      }
+      assert.deepEqual(loaded, []);
+      assert.deepEqual(problems, []);
       await page.close();
     });
 

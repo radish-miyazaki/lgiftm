@@ -4,6 +4,7 @@ import client/account.{
   type Account, type AccountError, Checking, JustLoggedOut, LoggedIn, LoggedOut,
   LoggingIn, LoggingOut, RequestFailed, Unchecked,
 }
+import client/gallery.{type Gallery}
 import client/platform/location
 import client/platform/open_error.{type OpenError}
 import client/platform/player.{type PickedFile}
@@ -35,7 +36,12 @@ pub fn app() -> lustre.App(Nil, Model, Message) {
 }
 
 pub type Model {
-  Model(image: Option(Image), notice: Option(Notice), account: Account)
+  Model(
+    image: Option(Image),
+    notice: Option(Notice),
+    account: Account,
+    gallery: Gallery,
+  )
 }
 
 pub type Image {
@@ -90,6 +96,7 @@ pub type Message {
   ApiPublishedGif(gif: ExportedGif, url: String)
   /// gif は、もう一度押したときに送るもの
   ApiFailedToPublish(gif: ExportedGif, error: PublishError)
+  GallerySentMessage(gallery.Message)
 }
 
 // ログアウトの後に、ログインのボタンを押せるようにするまでのミリ秒。続けて押す間隔より長くする
@@ -100,7 +107,7 @@ const leaving_limit = 10_000
 
 fn init(_: Nil) -> #(Model, Effect(Message)) {
   #(
-    Model(image: None, notice: None, account: Checking),
+    Model(image: None, notice: None, account: Checking, gallery: gallery.closed),
     effect.batch([
       player.listen(UserPickedFile),
       location.take_query("login", UserOpenedPage),
@@ -185,7 +192,8 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
       effect.none(),
     )
     UserPickedFile(file) ->
-      case can_open(model) {
+      // 一覧の上にドロップすると、見えない後ろの画面で画像が替わるので、開かない
+      case can_open(model) && !gallery.is_open(model.gallery) {
         False -> #(model, effect.none())
         True -> {
           let name = player.file_name(file)
@@ -310,6 +318,11 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
       Model(..model, notice: Some(FailedToPublish(gif:, error:))),
       effect.none(),
     )
+    // 発行などの途中で開いても、続きは後ろの画面で進む
+    GallerySentMessage(message) -> {
+      let #(gallery, effect) = gallery.update(model.gallery, message)
+      #(Model(..model, gallery:), effect.map(effect, GallerySentMessage))
+    }
   }
 }
 
@@ -440,14 +453,28 @@ pub fn view(model: Model) -> Element(Message) {
       html.h1([], [html.text("LGifTM")]),
       view_picker(is_disabled: !can_open(model)),
       html.p([attribute.class("name")], [html.text(shown_name(model.image))]),
-      case model.image {
-        Some(_) ->
-          view_export(
-            is_disabled: model.notice == Some(Exporting) || is_publishing(model),
-          )
-        // ログインすると画面を離れ、開いている画像が消えるので、開く前だけに出す
-        None -> view_account(model.account, keeps_notice: is_kept(model.notice))
-      },
+      html.div([attribute.class("buttons")], [
+        case model.account {
+          LoggedIn ->
+            element.map(gallery.view_open_button(), GallerySentMessage)
+          Checking
+          | Unchecked
+          | LoggedOut
+          | LoggingIn
+          | LoggingOut
+          | JustLoggedOut -> element.none()
+        },
+        case model.image {
+          Some(_) ->
+            view_export(
+              is_disabled: model.notice == Some(Exporting)
+              || is_publishing(model),
+            )
+          // ログインすると画面を離れ、開いている画像が消えるので、開く前だけに出す
+          None ->
+            view_account(model.account, keeps_notice: is_kept(model.notice))
+        },
+      ]),
     ]),
     html.main([attribute.class("stage")], [
       html.canvas([
@@ -479,6 +506,7 @@ pub fn view(model: Model) -> Element(Message) {
         view_controls(animation, index, is_playing)
       Some(Still(..)) | None -> element.none()
     },
+    element.map(gallery.view(model.gallery), GallerySentMessage),
   ])
 }
 

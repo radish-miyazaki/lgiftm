@@ -173,7 +173,7 @@ test("ほかのパスは、画面の HTML とヘッダーを返す", async () =>
     assert.match(await response.text(), /<div id="app">/, path);
     assert.equal(
       response.headers.get("content-security-policy"),
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
+      "default-src 'none'; img-src https://img-staging.lgiftm.app; script-src 'self'; style-src 'self'; connect-src 'self'; " +
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       path,
     );

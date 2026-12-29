@@ -2,6 +2,7 @@ import client/account.{
   Checking, JustLoggedOut, LoggedIn, LoggedOut, LoggingIn, LoggingOut,
   RequestFailed, Unchecked,
 }
+import client/gallery
 import client/page
 import client/platform/gif_file
 import client/platform/open_error
@@ -165,7 +166,13 @@ pub fn file_name_is_shown_as_it_is_test() {
     #(page.Opening(name:), "」を読み込んでいます"),
     #(page.FailedToOpen(name:, error: open_error.Broken), "」を読み込めませんでした"),
   ])
-  let model = page.Model(image: None, notice: Some(notice), account: LoggedOut)
+  let model =
+    page.Model(
+      image: None,
+      notice: Some(notice),
+      account: LoggedOut,
+      gallery: gallery.closed,
+    )
   assert query.has(page.view(model), query.text("「" <> name <> text))
 }
 
@@ -184,7 +191,13 @@ pub fn failure_keeps_previous_image_test() {
 }
 
 pub fn opening_can_be_cancelled_test() {
-  let model = page.Model(image: None, notice: None, account: LoggedOut)
+  let model =
+    page.Model(
+      image: None,
+      notice: None,
+      account: LoggedOut,
+      gallery: gallery.closed,
+    )
   let #(model, _) =
     page.start_opening(model, name: "a.gif", bytes: 1, open: effect.none())
   assert model.notice == Some(page.Opening(name: "a.gif"))
@@ -196,11 +209,18 @@ pub fn opening_can_be_cancelled_test() {
       image: Some(page.Still(name: "a.gif")),
       notice: None,
       account: Checking,
+      gallery: gallery.closed,
     )
 }
 
 pub fn too_large_file_is_not_opened_test() {
-  let model = page.Model(image: None, notice: None, account: LoggedOut)
+  let model =
+    page.Model(
+      image: None,
+      notice: None,
+      account: LoggedOut,
+      gallery: gallery.closed,
+    )
   let #(model, _) =
     page.start_opening(
       model,
@@ -230,19 +250,30 @@ pub fn opening_goes_on_when_frame_is_not_shown_test() {
   let image = page.Moving(name: "a.gif", animation:, index: 0, is_playing: True)
   let opening = Some(page.Opening(name: "b.gif"))
   let #(model, _) =
-    page.Model(image: Some(image), notice: opening, account: LoggedOut)
+    page.Model(
+      image: Some(image),
+      notice: opening,
+      account: LoggedOut,
+      gallery: gallery.closed,
+    )
     |> page.update(page.PlayerFailedToShowFrame)
   assert model
     == page.Model(
       image: Some(page.Moving(..image, is_playing: False)),
       notice: opening,
       account: LoggedOut,
+      gallery: gallery.closed,
     )
 
   // 止めた画像は、開いている途中でも再生できる
   let #(model, _) = page.update(model, page.UserClickedPlay)
   assert model
-    == page.Model(image: Some(image), notice: opening, account: LoggedOut)
+    == page.Model(
+      image: Some(image),
+      notice: opening,
+      account: LoggedOut,
+      gallery: gallery.closed,
+    )
 }
 
 pub fn opened_image_clears_notice_test() {
@@ -290,7 +321,12 @@ pub fn export_notice_remains_when_frame_is_not_shown_test() {
   let image = page.Moving(name: "a.gif", animation:, index: 0, is_playing: True)
   let check = fn(notice) {
     let #(model, _) =
-      page.Model(image: Some(image), notice: Some(notice), account: LoggedOut)
+      page.Model(
+        image: Some(image),
+        notice: Some(notice),
+        account: LoggedOut,
+        gallery: gallery.closed,
+      )
       |> page.update(page.PlayerFailedToShowFrame)
     let #(model, _) = page.update(model, page.UserClickedPlay)
     assert model
@@ -298,6 +334,7 @@ pub fn export_notice_remains_when_frame_is_not_shown_test() {
         image: Some(image),
         notice: Some(notice),
         account: LoggedOut,
+        gallery: gallery.closed,
       )
   }
   check(page.Exporting)
@@ -511,7 +548,10 @@ pub fn account_button_is_disabled_while_opening_test() {
     lustre.application(
       fn(_) {
         let notice = Some(page.Opening(name: "a.gif"))
-        #(page.Model(image: None, notice:, account:), effect.none())
+        #(
+          page.Model(image: None, notice:, account:, gallery: gallery.closed),
+          effect.none(),
+        )
       },
       page.update,
       page.view,
@@ -527,7 +567,12 @@ pub fn login_starts_once_test() {
     |> click_account
   assert account_button(page) == Ok(#("GitHub でログイン", True))
   assert simulate.model(page)
-    == page.Model(image: None, notice: None, account: LoggingIn)
+    == page.Model(
+      image: None,
+      notice: None,
+      account: LoggingIn,
+      gallery: gallery.closed,
+    )
 
   // GitHub の画面に移るまでは押せず、移らないままなら押せる
   let opened =
@@ -560,7 +605,8 @@ pub fn late_message_keeps_account_test() {
     page.ApiStartedLogin(Ok("https://a.example")),
     page.ApiStartedLogin(Error(RequestFailed)),
   ])
-  let model = page.Model(image: None, notice: None, account:)
+  let model =
+    page.Model(image: None, notice: None, account:, gallery: gallery.closed)
   assert page.update(model, message) == #(model, effect.none())
 }
 
@@ -572,9 +618,13 @@ pub fn login_stops_when_image_is_opened_test() {
     #(None, Some(page.Opening(name: "a.gif"))),
   ])
   use result <- list.each([Ok("https://a.example"), Error(RequestFailed)])
-  let model = page.Model(image:, notice:, account: LoggingIn)
+  let model =
+    page.Model(image:, notice:, account: LoggingIn, gallery: gallery.closed)
   assert page.update(model, page.ApiStartedLogin(result))
-    == #(page.Model(image:, notice:, account: LoggedOut), effect.none())
+    == #(
+      page.Model(image:, notice:, account: LoggedOut, gallery: gallery.closed),
+      effect.none(),
+    )
 }
 
 pub fn picker_is_disabled_while_logging_out_test() {
@@ -596,7 +646,12 @@ pub fn logout_test() {
     |> click_account
   assert account_button(page) == Ok(#("ログアウト", True))
   assert simulate.model(page)
-    == page.Model(image: None, notice: None, account: LoggingOut)
+    == page.Model(
+      image: None,
+      notice: None,
+      account: LoggingOut,
+      gallery: gallery.closed,
+    )
 
   // 続けて押しても、ログインを始めない
   let ended = simulate.message(page, page.ApiEndedSession(Ok(Nil)))
@@ -611,7 +666,13 @@ pub fn logout_test() {
 }
 
 pub fn logout_pause_keeps_other_account_test() {
-  let model = page.Model(image: None, notice: None, account: LoggingIn)
+  let model =
+    page.Model(
+      image: None,
+      notice: None,
+      account: LoggingIn,
+      gallery: gallery.closed,
+    )
   assert page.update(model, page.LogoutPauseEnded).0 == model
 }
 
@@ -637,7 +698,12 @@ pub fn account_failure_keeps_other_operation_test() {
     page.ApiEndedSession(Error(RequestFailed)),
   ])
   let #(model, _) =
-    page.Model(image: None, notice: Some(notice), account: LoggingIn)
+    page.Model(
+      image: None,
+      notice: Some(notice),
+      account: LoggingIn,
+      gallery: gallery.closed,
+    )
     |> page.update(message)
   assert model.notice == Some(notice)
 }
