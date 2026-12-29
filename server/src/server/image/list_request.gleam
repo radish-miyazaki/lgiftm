@@ -5,7 +5,7 @@ import core/phrase
 import gleam/json.{type Json}
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import server/image
+import server/delivery
 import server/image/list.{type Cursor, type Image, type Page, Image, Page}
 import server/platform/d1.{type Database}
 import server/platform/http.{type Reply, type Request}
@@ -56,7 +56,7 @@ fn image_to_json(listed: Image, image_origin: String) -> Json {
   let Image(id:, phrase:, published_at:, is_stopped:) = listed
   json.object([
     #("id", json.string(image_id.to_string(id))),
-    #("url", json.string(image.url(image_origin, id))),
+    #("url", json.string(delivery.url(image_origin, id))),
     #("phrase", json.string(phrase.to_name(phrase))),
     #("published_at", json.int(published_at)),
     #("is_stopped", json.bool(is_stopped)),

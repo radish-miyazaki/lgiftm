@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createConfirm } from "../../../tools/deploy/confirm.ts";
-import type { Bucket } from "../../build/dev/javascript/server/server/image_storage.ts";
 import * as entrypoints from "../../build/dev/javascript/server/server/image_worker.ts";
+import type { ReadOnlyBucket as Bucket } from "../../build/dev/javascript/server/server/platform/r2.ts";
 
 const { default: worker } = entrypoints;
 

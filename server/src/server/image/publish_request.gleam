@@ -12,7 +12,7 @@ import gleam/int
 import gleam/json
 import gleam/option
 import gleam/result
-import server/image
+import server/delivery
 import server/image/publish.{type Draft}
 import server/image/publish_steps.{type Steps}
 import server/platform/d1.{type Database}
@@ -80,7 +80,7 @@ fn read_draft(
 }
 
 fn reply_url(image_origin: String, id: ImageId) -> Reply {
-  let url = json.string(image.url(image_origin, id))
+  let url = json.string(delivery.url(image_origin, id))
   http.json_reply(json.object([#("url", url)]))
 }
 

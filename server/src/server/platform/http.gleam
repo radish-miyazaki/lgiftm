@@ -19,6 +19,10 @@ pub fn method(request: Request) -> String
 @external(javascript, "./http.ts", "path")
 pub fn path(request: Request) -> String
 
+/// URL の「?」から後ろ。「?」だけのときは空
+@external(javascript, "./http.ts", "search")
+pub fn search(request: Request) -> String
+
 /// ない引数は、空の文字列にする
 @external(javascript, "./http.ts", "query")
 pub fn query(request: Request, name: String) -> String
@@ -108,6 +112,17 @@ pub fn json_reply(body: Json) -> Reply {
 pub fn with_header(reply: Reply, name: String, value: String) -> Reply {
   Reply(..reply, headers: list.append(reply.headers, [#(name, value)]))
 }
+
+/// 送り返せる形にした応答
+@external(javascript, "./http.ts", "Response")
+pub type Response
+
+@external(javascript, "./http.ts", "toResponse")
+pub fn to_response(reply: Reply) -> Response
+
+/// reply の本文の代わりに、body を、読みながら送る
+@external(javascript, "./http.ts", "stream")
+pub fn stream(reply: Reply, body: Body) -> Response
 
 /// ブラウザだけが送り返し、画面のスクリプトからは読めない Cookie にする
 pub fn set_cookie(
