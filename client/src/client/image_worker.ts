@@ -1,18 +1,14 @@
 // Web Worker の入口。開いた画像を調べて、頼まれたコマを表示する大きさに縮めて返すか、文字を載せた GIF を作る。
+import { BitArray$BitArray } from "../gleam.mjs";
 import { createFrames } from "./gif/frames.ts";
 import { compose, type Gif } from "./gif/gif_reader.ts";
 import { type Picture, write } from "./gif/gif_writer.ts";
-import { type ImageFileLimits, inspect } from "./image_file.ts";
+import { handle } from "./image_file.mjs";
 import { fit_preview } from "./output.mjs";
 import { drawCaption } from "./platform/caption.ts";
+import { OpenError$Broken, to_name } from "./platform/open_error.mjs";
 import type { Request, Response } from "./platform/player.ts";
-import { max_aspect_ratio, max_gif_frames, max_gif_pixels, max_still_pixels } from "./source.mjs";
 
-const LIMITS: ImageFileLimits = {
-  gif: { pixels: max_gif_pixels, frames: max_gif_frames },
-  stillPixels: max_still_pixels,
-  aspectRatio: max_aspect_ratio,
-};
 const KEPT_BYTES = 64 * 1024 * 1024;
 const COLORS = 256;
 
@@ -39,29 +35,39 @@ async function answer(request: Request): Promise<Response> {
 }
 
 function answerFailure(request: Request): Response {
-  if (request.kind === "open") return { kind: "failed", reason: "broken" };
+  if (request.kind === "open") return { kind: "failed", reason: to_name(OpenError$Broken()) };
   if (request.kind === "export") return { kind: "export-failed" };
   return { kind: "frame-failed", id: request.id };
 }
 
-const inspectFile = async (file: Blob) => inspect(new Uint8Array(await file.arrayBuffer()), LIMITS);
+const readBytes = async (file: Blob) => BitArray$BitArray(new Uint8Array(await file.arrayBuffer()));
 
 async function open(file: Blob): Promise<Response> {
-  const image = await inspectFile(file);
-  if (image.kind === "failed") return image;
-  if (image.kind === "still") {
-    const { canvas } = await readStill(file, image);
-    return { kind: "opened", delays: [], picture: canvas.transferToImageBitmap() };
-  }
-  getFrame = createGetFrame(image.gif);
-  return { kind: "opened", delays: image.gif.frames.map(({ delay }) => delay), picture: getFrame(0) };
+  return handle<Promise<Response>>(
+    await readBytes(file),
+    async (gif) => {
+      getFrame = createGetFrame(gif);
+      return { kind: "opened", delays: gif.frames.map(({ delay }) => delay), picture: getFrame(0) };
+    },
+    async (width, height) => {
+      const { canvas } = await readStill(file, width, height);
+      return { kind: "opened", delays: [], picture: canvas.transferToImageBitmap() };
+    },
+    async (reason) => ({ kind: "failed", reason }),
+  );
 }
 
+type Drawing = ReturnType<typeof createDrawNext>;
+
 async function exportGif(file: Blob, delays: number[]): Promise<Response> {
-  const image = await inspectFile(file);
-  if (image.kind === "failed") throw new Error(`書き出す画像を読めない: ${image.reason}`);
-  const { canvas, context, drawNext } =
-    image.kind === "still" ? { ...(await readStill(file, image)), drawNext() {} } : createDrawNext(image.gif);
+  const { canvas, context, drawNext } = await handle<Promise<Drawing>>(
+    await readBytes(file),
+    async (gif) => createDrawNext(gif),
+    async (width, height) => ({ ...(await readStill(file, width, height)), drawNext() {} }),
+    async (reason) => {
+      throw new Error(`書き出す画像を読めない: ${reason}`);
+    },
+  );
   const { width, height } = canvas;
 
   function* drawPictures(): Generator<Picture> {
@@ -121,7 +127,7 @@ function createGetFrame(gif: Gif) {
   });
 }
 
-async function readStill(file: Blob, { width, height }: { width: number; height: number }) {
+async function readStill(file: Blob, width: number, height: number) {
   // 写真の向きで縦と横が入れ替わっても足りる幅まで、読みながら縮める
   const [fitted] = fit_preview(Math.max(width, height), Math.min(width, height));
   const options = Math.max(width, height) > fitted ? { resizeWidth: fitted, resizeQuality: "high" as const } : {};
