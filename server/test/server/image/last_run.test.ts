@@ -36,6 +36,7 @@ async function create({ r2 = String(NOW - HOUR), ...rest }: { d1?: number | unde
     },
     head: async () => assert.fail(),
     delete: async () => assert.fail(),
+    list: async () => assert.fail(),
   };
   const connection: Database = {
     prepare: (sql) => database.prepare(sql),

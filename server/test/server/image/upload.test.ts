@@ -11,7 +11,7 @@ import {
   Result$Ok,
   Result$Ok$0,
 } from "../../../build/dev/javascript/server/gleam.mjs";
-import { Buckets$Buckets, delete$, erase } from "../../../build/dev/javascript/server/server/image/delete.mjs";
+import { buckets, delete$, erase_all } from "../../../build/dev/javascript/server/server/image/delete.mjs";
 
 import {
   type CompletionError$,
@@ -32,6 +32,7 @@ export const accept = (bucket: R2Bucket): Bucket => bucket;
 const NOW = 1_800_000_000;
 const ID = "abcdefghijklmnopqrstuvwxyz";
 const KEY = `i/${ID}.gif`;
+const UPLOAD_KEY = `upload/${ID}.gif`;
 const REQUEST_KEY = "0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d";
 
 // 16×17 で 2 コマの GIF
@@ -81,8 +82,10 @@ function createBucket(name: string, calls: string[]) {
     },
     async delete(key) {
       calls.push(`${name}.delete`);
+      assert.ok(typeof key === "string");
       objects.delete(key);
     },
+    list: async () => assert.fail(),
   };
   return { bucket, objects };
 }
@@ -187,7 +190,7 @@ test("写す前に断られたら、写さず、検査前の画像も消さな�
     const { run, calls, uploads, images } = create();
     assert.equal(await run(GIF, { answers: [refusal] }), `Interrupted ${name}`);
     assert.deepEqual(calls, ["uploads.put", "uploads.get", "check"]);
-    assert.deepEqual(uploads.objects.get(KEY)?.bytes, GIF);
+    assert.deepEqual(uploads.objects.get(UPLOAD_KEY)?.bytes, GIF);
     assert.equal(images.objects.size, 0);
   }
 });
@@ -200,20 +203,20 @@ test("消す前に断られたら、検査前の画像を残し、置いた結�
     const copied = create();
     assert.equal(await copied.run(GIF, { answers: [undefined, refusal] }), "Ok");
     assert.deepEqual(copied.images.objects.get(KEY)?.bytes, GIF);
-    assert.deepEqual(copied.uploads.objects.get(KEY)?.bytes, GIF);
+    assert.deepEqual(copied.uploads.objects.get(UPLOAD_KEY)?.bytes, GIF);
 
     const invalid = create();
     assert.equal(await invalid.run(BROKEN, { answers: [refusal] }), "InvalidGif");
-    assert.deepEqual(invalid.uploads.objects.get(KEY)?.bytes, BROKEN);
+    assert.deepEqual(invalid.uploads.objects.get(UPLOAD_KEY)?.bytes, BROKEN);
 
     const mismatched = create();
     assert.equal(await mismatched.run(GIF, { size: GIF.length + 1, answers: [refusal] }), "SizeMismatch");
-    assert.deepEqual(mismatched.uploads.objects.get(KEY)?.bytes, GIF);
+    assert.deepEqual(mismatched.uploads.objects.get(UPLOAD_KEY)?.bytes, GIF);
 
     const existing = create();
     existing.images.objects.set(KEY, { bytes: other, version: "old", metadata: undefined });
     assert.equal(await existing.run(GIF, { answers: [undefined, refusal] }), "ImageExists");
-    assert.deepEqual(existing.uploads.objects.get(KEY)?.bytes, GIF);
+    assert.deepEqual(existing.uploads.objects.get(UPLOAD_KEY)?.bytes, GIF);
     assert.deepEqual(existing.images.objects.get(KEY)?.bytes, other);
   }
   // D1 の失敗だけは、ほかに知る方法がないので、ログに書く
@@ -239,7 +242,7 @@ test("自分の呼び出しが失敗するか、返る値の形が違えば、�
     for (const name of ["checkRange", "copyImage"]) {
       const { run, uploads, images } = create();
       assert.equal(await run(GIF, { [name]: step }), `StoreFailed ${reason}`);
-      assert.deepEqual(uploads.objects.get(KEY)?.bytes, GIF);
+      assert.deepEqual(uploads.objects.get(UPLOAD_KEY)?.bytes, GIF);
       assert.equal(images.objects.size, 0);
     }
   }
@@ -332,11 +335,12 @@ test("発行すると公開用だけに残り、削除すると、どの bucket 
   assert.equal(uploads.objects.size, 0);
 
   const stopped = createBucket("stopped", calls);
-  for (const { objects } of [uploads, stopped]) objects.set(key, images.objects.get(key)!);
-  const buckets = Buckets$Buckets(erase(images.bucket), erase(stopped.bucket), erase(uploads.bucket));
+  stopped.objects.set(key, images.objects.get(key)!);
+  uploads.objects.set(`upload/${to_string(imageId)}.gif`, images.objects.get(key)!);
+  const all = buckets(images.bucket, stopped.bucket, uploads.bucket);
   // 2 回目は、もうない画像を消す
   for (let count = 0; count < 2; count++) {
-    assert.ok(Result$isOk(await delete$(database, 7, to_string(imageId), buckets, now())));
+    assert.ok(Result$isOk(await delete$(database, 7, to_string(imageId), all, now())));
     assert.equal(images.objects.size + stopped.objects.size + uploads.objects.size, 0);
   }
 });
@@ -360,6 +364,11 @@ test("写している間に別の実行に引き継がれたら、公開中に�
 test("R2 から消せなければ、理由を返す", async () => {
   const { uploads } = create();
   const bucket: Bucket = { ...uploads.bucket, delete: async () => Promise.reject(new Error("失敗")) };
-  const result = await erase(bucket)(id);
-  assert.equal(Result$isOk(result) ? "" : Result$Error$0(result), "Error: 失敗");
+  const result = await erase_all(id, buckets(bucket, bucket, bucket));
+  const reasons = Result$Error$0(result);
+  assert.ok(!Result$isOk(result) && reasons);
+  assert.deepEqual(
+    [...reasons],
+    ["公開用", "停止用", "検査前"].map((name) => `${name}: Error: 失敗`),
+  );
 });

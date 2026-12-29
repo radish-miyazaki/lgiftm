@@ -40,7 +40,7 @@ export type UploadBucket = {
     key: string,
     options: { onlyIf: { etagMatches: string }; range?: { offset: number; length: number } },
   ): ReturnType<Bucket["get"]>;
-  delete: Bucket["delete"];
+  delete(key: string): Promise<void>;
 };
 export type PublicBucket = {
   put(key: string, value: ReadableStream, options: PutOptions & { onlyIf: Headers }): Promise<Stored | null>;
@@ -58,11 +58,22 @@ const unused = async () => {
   throw new Error("使わないはずの呼び出し");
 };
 
+// テストのキーは、検査前でも公開用と同じ i/ で始まる
+const toUploadKey = (key: string) => key.replace(/^i\//, "upload/");
+const toTestKey = (key: string) => key.replace(/^upload\//, "i/");
+
 const toUploads = (bucket: Partial<UploadBucket>): Bucket => ({
-  put: bucket.put?.bind(bucket) ?? unused,
-  get: bucket.get?.bind(bucket) ?? unused,
-  delete: bucket.delete?.bind(bucket) ?? unused,
+  async put(key, value, options) {
+    if (!bucket.put || typeof value === "string") return unused();
+    return bucket.put(toTestKey(key), value, options);
+  },
+  async get(key, options) {
+    if (!bucket.get || !options) return unused();
+    return bucket.get(toTestKey(key), options);
+  },
+  delete: async (key) => (bucket.delete && typeof key === "string" ? bucket.delete(toTestKey(key)) : unused()),
   head: unused,
+  list: unused,
 });
 const withVersion = (stored: Stored | null) => stored && { etag: stored.etag, size: stored.size, version: "" };
 const toImages = (bucket: Partial<PublicBucket>): Bucket => ({
@@ -73,6 +84,7 @@ const toImages = (bucket: Partial<PublicBucket>): Bucket => ({
   head: async (key) => (bucket.head ? withVersion(await bucket.head(key)) : unused()),
   get: unused,
   delete: unused,
+  list: unused,
 });
 
 // 自分を呼ぶときに渡す文字列と返る文字列を、オブジェクトに直す
@@ -85,7 +97,10 @@ type Answer<T> = { done: T } | { failed: string };
 
 const toInput = (upload: Image, progress: Progress): Input => {
   const { frameCount, isInImage, ...rest } = progress;
-  return { upload, progress: { ...rest, frame_count: frameCount, is_in_image: isInImage } };
+  return {
+    upload: { ...upload, key: toUploadKey(upload.key) },
+    progress: { ...rest, frame_count: frameCount, is_in_image: isInImage },
+  };
 };
 const toProgress = ({ frame_count, is_in_image, ...rest }: Input["progress"]): Progress => ({
   ...rest,
@@ -115,7 +130,13 @@ export const publish = async (
   images: Pick<PublicBucket, "put">,
   image: Image,
 ): Promise<boolean> =>
-  read<boolean>(await copy(toUploads(uploads), toImages(images), JSON.stringify({ upload: image, metadata: {} })));
+  read<boolean>(
+    await copy(
+      toUploads(uploads),
+      toImages(images),
+      JSON.stringify({ upload: { ...image, key: toUploadKey(image.key) }, image_key: image.key, metadata: {} }),
+    ),
+  );
 
 function toId(key: string): ImageId$ {
   const id = parse(/^i\/(.+)\.gif$/.exec(key)?.[1] ?? "");
@@ -151,12 +172,12 @@ export async function storeGif({
     Steps$Steps(
       async (input) => {
         const { upload, progress }: Input = JSON.parse(input);
-        const next = await steps.checkRange(upload, toProgress(progress));
+        const next = await steps.checkRange({ ...upload, key: toTestKey(upload.key) }, toProgress(progress));
         return done(next ? toInput(upload, next).progress : null);
       },
       async (input) => {
         const { upload }: Input = JSON.parse(input);
-        return done(await steps.publish(upload));
+        return done(await steps.publish({ ...upload, key: toTestKey(upload.key) }));
       },
     ),
     () => 1_800_000_000,

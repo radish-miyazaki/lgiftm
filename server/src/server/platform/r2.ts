@@ -1,8 +1,10 @@
-import { BitArray$BitArray, type BitArray, type List } from "../../gleam.mjs";
+import { BitArray$BitArray, type BitArray, type List, List$Empty, List$NonEmpty } from "../../gleam.mjs";
 import {
   type Found$,
   Found$Found,
   Found$Missing,
+  Listed$Listed,
+  type Listed$,
   type Outcome$,
   Outcome$Done,
   Outcome$Failed,
@@ -31,7 +33,8 @@ export type Bucket = {
   // onlyIf に合わないときは、body のないものを返す
   get(key: string, options?: GetOptions): Promise<{ version: string; body?: ReadableStream } | null>;
   head(key: string): Promise<StoredObject | null>;
-  delete(key: string): Promise<void>;
+  delete(key: string | string[]): Promise<void>;
+  list(options: { prefix: string; limit: number }): Promise<{ objects: { key: string; uploaded: Date }[] }>;
 };
 
 // workers-types の read には、min がない
@@ -112,6 +115,21 @@ export const readText = (bucket: Bucket, key: string): Promise<Outcome$<Text$>> 
 export const writeText = (bucket: Bucket, key: string, text: string): Promise<Outcome$<undefined>> =>
   attempt(async () => {
     await bucket.put(key, text, { httpMetadata: { contentType: "text/plain; charset=utf-8" } });
+    return undefined;
+  });
+
+export const list = (bucket: Bucket, prefix: string, limit: number): Promise<Outcome$<List<Listed$>>> =>
+  attempt(async () => {
+    const { objects } = await bucket.list({ prefix, limit });
+    return objects.reduceRight(
+      (rest, { key, uploaded }) => List$NonEmpty(Listed$Listed(key, Math.floor(uploaded.getTime() / 1000)), rest),
+      List$Empty<Listed$>(),
+    );
+  });
+
+export const removeMany = (bucket: Bucket, keys: List<string>): Promise<Outcome$<undefined>> =>
+  attempt(async () => {
+    await bucket.delete([...keys]);
     return undefined;
   });
 
