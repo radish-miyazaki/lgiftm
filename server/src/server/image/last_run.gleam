@@ -23,10 +23,18 @@ pub opaque type Checked {
   Checked(now: Int, last_run: Int)
 }
 
+pub type Comparison {
+  /// 片付けてよい
+  NotRewound(checked: Checked)
+  /// D1 にも R2 にも日時がなかったので、最初の日時を書いた。この回は、何も片付けない
+  FirstRun
+}
+
 pub type LastRunError {
   /// D1 が過去に戻された。発行は止めてある。運営者が 2 つの日時をそろえるまで、毎回こうなる
   Rewound
-  /// R2 に日時が置かれていない
+  /// R2 に日時がなく、D1 の日時も 0 でない。D1 に行がないときも含む。
+  /// 最初の回が重なっただけなら、次の回から続く。ほかは、運営者が 2 つの日時をそろえるまで、毎回こうなる
   NoRecord
   /// R2 に置かれたものが、日時として読めない
   InvalidRecord
@@ -43,19 +51,29 @@ pub fn check(
   database: Database,
   records: Bucket,
   now now: Int,
-) -> Promise(Result(Checked, LastRunError)) {
+) -> Promise(Result(Comparison, LastRunError)) {
   use text <- promise.try(
     r2.read_text(records, key) |> promise.map_error(NotRead),
   )
   use recorded <- promise.try(promise.resolve(parse(text, now)))
-  use last_run <- promise.try(advance(database, recorded, now))
-  // 逆の順に書くと、D1 に書けなかっただけで戻されたように見えるので、D1 に書けたことを確かめてから書く
-  use written <- promise.map(
-    r2.write_text(records, key, int.to_string(last_run))
-    |> promise.map_error(NotRecorded),
-  )
-  use Nil <- result.map(written)
-  Checked(now:, last_run:)
+  case recorded {
+    None -> {
+      use Nil <- promise.try(start(database, now))
+      use written <- promise.map(write(records, now))
+      result.replace(written, FirstRun)
+    }
+    Some(recorded) -> {
+      use last_run <- promise.try(advance(database, recorded, now))
+      use written <- promise.map(write(records, last_run))
+      result.replace(written, NotRewound(Checked(now:, last_run:)))
+    }
+  }
+}
+
+// 先に R2 に書くと、D1 に書けなかっただけで戻されたように見えるので、D1 に書けたことを確かめてから呼ぶ
+fn write(records: Bucket, last_run: Int) -> Promise(Result(Nil, LastRunError)) {
+  r2.write_text(records, key, int.to_string(last_run))
+  |> promise.map_error(NotRecorded)
 }
 
 pub fn now(checked: Checked) -> Int {
@@ -79,18 +97,36 @@ pub fn describe(error: LastRunError) -> String {
   }
 }
 
-fn parse(text: Option(String), now: Int) -> Result(Int, LastRunError) {
+fn parse(text: Option(String), now: Int) -> Result(Option(Int), LastRunError) {
   case text {
-    None -> Error(NoRecord)
+    None -> Ok(None)
     Some(text) ->
       // 運営者が手で置いたときの、末尾の改行を許す
       case int.parse(string.trim(text)) {
         // 0 以下だと、D1 のほうが古くなることがない。
         // 遠い未来だと、日時が進まなくなり、次に戻されたことに気づけない
         Ok(recorded) if recorded > 0 && recorded <= now + max_ahead_seconds ->
-          Ok(recorded)
+          Ok(Some(recorded))
         Ok(_) | Error(Nil) -> Error(InvalidRecord)
       }
+  }
+}
+
+// D1 の日時が、migration の入れた 0 のままなら、最初の日時を書く。
+// 0 でなければ、前の回が D1 に書いている。R2 に書けなかったのか、後で R2 から消えたのかは分からないので、書かない
+fn start(database: Database, now: Int) -> Promise(Result(Nil, LastRunError)) {
+  let statement =
+    Statement(
+      "UPDATE health SET last_run_at = ?1 WHERE last_run_at = 0 RETURNING last_run_at",
+      [Integer(now)],
+    )
+  let decoder =
+    decode.at([0], decode.list(decode.at(["last_run_at"], decode.int)))
+  use rows <- promise.map(d1.batch(database, [statement], decoder))
+  case rows {
+    Ok([]) -> Error(NoRecord)
+    Ok([_, ..]) -> Ok(Nil)
+    Error(error) -> Error(NotCompared(error:))
   }
 }
 
