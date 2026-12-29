@@ -16,6 +16,10 @@ pub fn post(path: String, on_answered: fn(Answer) -> Nil) -> Nil {
   send("POST", path, on_answered)
 }
 
+pub fn delete(path: String, on_answered: fn(Answer) -> Nil) -> Nil {
+  send("DELETE", path, on_answered)
+}
+
 @external(javascript, "./api.ts", "send")
 @internal
 pub fn send(method: String, path: String, on_answered: fn(Answer) -> Nil) -> Nil

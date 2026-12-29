@@ -6,11 +6,16 @@ import {
   closed,
   type Gallery$,
   type Message$,
+  Message$UserCancelledDelete,
+  Message$UserClickedDelete,
   Message$UserClickedMore,
   Message$UserClickedOpen,
+  Message$UserConfirmedDelete,
   update,
   view,
 } from "../../build/dev/javascript/client/client/gallery.mjs";
+import { parse } from "../../build/dev/javascript/core/core/image_id.mjs";
+import { Result$Ok$0, Result$isOk } from "../../build/dev/javascript/prelude.mjs";
 import { to_string } from "../../build/dev/javascript/lustre/lustre/element.mjs";
 
 process.env["TZ"] = "Asia/Tokyo";
@@ -40,6 +45,9 @@ function start(context: TestContext, answers: (() => Response | Promise<Response
     }
     showModal() {
       moves.push(`showModal ${this.id}`);
+    }
+    scrollIntoView() {
+      moves.push(`show ${this.id}`);
     }
     // focus.restore だけが、引数を渡す
     focus(options?: FocusOptions) {
@@ -87,7 +95,7 @@ test("開くと初めから読み、「もっと見る」で、受け取った�
   assert.deepEqual(requests, ["GET /api/images", "GET /api/images?after=1798502700.b%26c"]);
   const urls = [...html().matchAll(/<img[^>]* src="([^"]*)"/g)].map(([, url]) => url);
   assert.deepEqual(urls, ["a", "b", "c", "d"].map(createUrl));
-  assert.equal(html().split("2026/12/29 9:05").length, 5);
+  assert.equal(html().split(">2026/12/29 9:05<").length, 5);
 });
 
 test("この環境の画像の URL でなければ、画像もリンクも出さない", async (t) => {
@@ -182,4 +190,85 @@ test("ログインの有効期限が切れた後に読み直すと、前の画�
   assert.deepEqual(urls, [createUrl("c")]);
   // 「もっと見る」が画面の外に出るので、フォーカスがボタンに残っていても、一覧に移す
   assert.deepEqual(moves, ["showModal gallery", "restore gallery-list", "move gallery-list"]);
+});
+
+function toId(letter: string) {
+  const result = parse(letter.repeat(26));
+  assert.ok(Result$isOk(result));
+  return Result$Ok$0(result)!;
+}
+
+test("確認した後に、押した画像の削除を 1 回だけ頼み、応答の番号で結果を分ける", async (t) => {
+  const empty = (status: number) => () => new Response(null, { status });
+  const unknown = "削除できたか確認できませんでした";
+  const refused = "この画像を削除できませんでした";
+  for (const [answers, text, isRemoved] of [
+    [[empty(204)], "削除しました", true],
+    [[empty(202)], "削除を受け付けました", true],
+    [[empty(404)], refused, false],
+    // 送り直す前に別のアカウントに替わると、公開中の画像でも 404 になる
+    [[empty(500), empty(404)], refused, false],
+    [[empty(500), empty(204)], "削除しました", true],
+    [[() => Response.json({ error: "not-logged-in" }, { status: 401 })], "ログインの有効期限が切れています", false],
+    [[empty(403)], unknown, false],
+    [[empty(500)], unknown, false],
+    [[() => new Response("ok")], unknown, false],
+    [[() => Promise.reject(new TypeError("つながらない"))], unknown, false],
+  ] as const) {
+    const { requests, moves, act, html } = start(t, [
+      () => Response.json({ images: [row("a"), row("b")], next: null }),
+      ...answers,
+    ]);
+    await act(Message$UserClickedOpen());
+    moves.length = 0;
+    await act(Message$UserClickedDelete(toId("b")));
+    // 続けて Enter を押しても、削除しない
+    assert.deepEqual(moves, ["move cancel-delete"]);
+    assert.equal(requests.length, 1);
+    for (const _ of answers) await act(Message$UserConfirmedDelete());
+    const sent = answers.map(() => `DELETE /api/images/${"b".repeat(26)}`);
+    assert.deepEqual(requests, ["GET /api/images", ...sent]);
+    assert.ok(html().includes(text), html());
+    assert.deepEqual(
+      ["a", "b"].map((letter) => html().includes(createUrl(letter))),
+      [true, !isRemoved],
+    );
+    // 失敗したら、フォーカスを移さずに、理由とボタンを見せる。
+    // 画像と一緒に押したボタンが消えるときは、結果の文にフォーカスを移す
+    const shown = "show delete-confirmation";
+    const failures = answers.map(() => shown);
+    assert.deepEqual(moves.slice(1), isRemoved ? [...failures.slice(1), "move delete-result"] : failures);
+    assert.equal(html().includes('id="delete-confirmation"'), !isRemoved);
+    assert.equal(html().includes('id="delete-result"'), isRemoved);
+    t.mock.restoreAll();
+  }
+});
+
+test("削除をやめると、元の「削除」のボタンにフォーカスを戻す", async (t) => {
+  const { requests, moves, act, html } = start(t, [() => Response.json({ images: [row("a"), row("b")], next: null })]);
+  await act(Message$UserClickedOpen());
+  await act(Message$UserClickedDelete(toId("b")));
+  await act(Message$UserCancelledDelete());
+  const id = `delete-${"b".repeat(26)}`;
+  assert.equal(moves.at(-1), `move ${id}`);
+  assert.ok(html().includes(`id="${id}"`));
+  assert.equal(requests.length, 1);
+});
+
+test("続きを読む間に削除したら、同じ位置から読み直す", async (t) => {
+  // 続きの応答は、どちらも届かない
+  const wait = () => new Promise<Response>(() => {});
+  const { requests, act, html } = start(t, [
+    () => Response.json({ images: [row("a"), row("b")], next: "1.b" }),
+    wait,
+    () => new Response(null, { status: 204 }),
+    wait,
+  ]);
+  await act(Message$UserClickedOpen());
+  await act(Message$UserClickedMore());
+  await act(Message$UserClickedDelete(toId("a")));
+  await act(Message$UserConfirmedDelete());
+  const more = "GET /api/images?after=1.b";
+  assert.deepEqual(requests, ["GET /api/images", more, `DELETE /api/images/${"a".repeat(26)}`, more]);
+  assert.ok(html().includes("読み込んでいます"));
 });
