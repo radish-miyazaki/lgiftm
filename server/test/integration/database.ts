@@ -3,7 +3,7 @@ import { after } from "node:test";
 import { Miniflare } from "miniflare";
 import { backend } from "../server/backend.ts";
 
-const names = Array.from({ length: 120 }, (_, index) => `DB${index}`);
+const names = Array.from({ length: 130 }, (_, index) => `DB${index}`);
 const miniflare = new Miniflare({
   workers: [
     {
@@ -26,6 +26,7 @@ backend.connect = async () => {
 };
 
 await import("../server/image/delete.test.ts");
+await import("../server/image/list.test.ts");
 await import("../server/image/publish.test.ts");
 await import("../server/image_records.test.ts");
 await import("../server/platform/d1.test.ts");

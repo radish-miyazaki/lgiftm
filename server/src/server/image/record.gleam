@@ -134,16 +134,10 @@ type Status {
 }
 
 fn status_decoder() -> Decoder(Status) {
-  use is_allowed <- decode.field("is_allowed", flag_decoder())
-  use is_stopped <- decode.field("is_stopped", flag_decoder())
-  use is_daily_limit <- decode.field("is_daily_limit", flag_decoder())
+  use is_allowed <- decode.field("is_allowed", d1.flag_decoder())
+  use is_stopped <- decode.field("is_stopped", d1.flag_decoder())
+  use is_daily_limit <- decode.field("is_daily_limit", d1.flag_decoder())
   decode.success(Status(is_allowed:, is_stopped:, is_daily_limit:))
-}
-
-// SQLite の真偽値は、0 か 1
-fn flag_decoder() -> Decoder(Bool) {
-  use value <- decode.map(decode.int)
-  value == 1
 }
 
 /// 発行の 1 回の実行を始める。R2 に置く前に回数を足し、同じ番号の実行が 2 つ同時に進まないようにする。
@@ -291,8 +285,8 @@ fn attempt_statement(id: ImageId, run_id: String) -> Statement {
 
 fn attempt_decoder() -> Decoder(Attempt) {
   use state <- decode.field("state", state.decoder())
-  use is_current <- decode.field("is_current", flag_decoder())
-  use is_allowed <- decode.field("is_allowed", flag_decoder())
+  use is_current <- decode.field("is_current", d1.flag_decoder())
+  use is_allowed <- decode.field("is_allowed", d1.flag_decoder())
   decode.success(Attempt(state:, is_current:, is_allowed:))
 }
 

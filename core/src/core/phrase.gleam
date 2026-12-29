@@ -8,7 +8,7 @@ pub type Phrase {
   LooksGood
 }
 
-/// ブラウザがサーバーに送り、データベースにも残す名前
+/// ブラウザがサーバーに送り、データベースにも残す名前。前に発行した画像の行に残るので、変えない、消さない
 pub fn to_name(phrase: Phrase) -> String {
   case phrase {
     Lgtm -> "lgtm"
