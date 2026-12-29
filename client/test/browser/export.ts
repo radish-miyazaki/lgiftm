@@ -492,18 +492,26 @@ for (const [type, viewports] of [
       await publish.click();
       await page.getByText(url, { exact: true }).waitFor();
       await checkLayout(false);
-      // URL は次の行の左端から始まり、1 回押すと、URL だけが選ばれる
-      const [text, link] = await page.locator(".notice p").evaluate((paragraph) =>
-        [paragraph.firstChild!, paragraph.querySelector(".url")!.firstChild!].map((node) => {
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          const { left, top, bottom } = range.getBoundingClientRect();
-          return { left, top, bottom };
-        }),
-      );
-      assert.ok(text && link);
-      assert.equal(link.left, text.left);
-      assert.ok(link.top >= text.bottom - 1);
+      // URL は同じ行に続き、狭い画面では、途中より先に、前で折り返す
+      for (const [width, isSameLine] of [
+        [320, false],
+        [390, false],
+        [1440, true],
+      ] as const) {
+        await page.setViewportSize({ width, height: 844 });
+        const [text, link] = await page.locator(".notice p").evaluate((paragraph) =>
+          [paragraph.firstChild!, paragraph.querySelector(".url")!.firstChild!].map((node) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const { left, top, bottom } = range.getBoundingClientRect();
+            return { left, top, bottom };
+          }),
+        );
+        assert.ok(text && link);
+        if (isSameLine) assert.ok(link.left > text.left && link.top < text.bottom - 1, String(width));
+        else assert.ok(link.left === text.left && link.top >= text.bottom - 1, String(width));
+      }
+      // 1 回押すと、前の文や空白を入れずに、URL だけが選ばれる
       await page.locator(".url").click();
       assert.equal(await page.evaluate(() => String(getSelection())), url);
       assert.deepEqual(problems, []);

@@ -329,7 +329,7 @@ pub fn published_url_is_shown_test() {
     start_with_exported_gif(gif)
     |> click_publish
     |> simulate.message(page.ApiPublishedGif(gif:, url:))
-  assert shows(page, "公開しました。" <> url)
+  assert shows(page, "公開しました: " <> url)
   assert shows(page, url)
   assert shows(page, "ダウンロード")
   assert publish_button(page) == Error(Nil)

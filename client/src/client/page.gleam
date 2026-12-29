@@ -602,7 +602,7 @@ fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
     ]
     Published(gif:, url:) -> [
       html.p([], [
-        html.text("公開しました。"),
+        html.text("公開しました: "),
         html.span([attribute.class("url")], [html.text(url)]),
       ]),
       view_actions(gif, element.none()),
