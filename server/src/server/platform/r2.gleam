@@ -92,6 +92,28 @@ pub fn write_text(
   start_writing_text(bucket, key, text) |> promise.map(to_result)
 }
 
+pub type Listed {
+  /// uploaded_at は、置いた日時。1970 年からの秒数（UTC）
+  Listed(key: String, uploaded_at: Int)
+}
+
+/// prefix で始まるキーのものを、キーの順に、limit 個まで調べる
+pub fn list(
+  bucket: Bucket,
+  prefix prefix: String,
+  limit limit: Int,
+) -> Promise(Result(List(Listed), String)) {
+  start_listing(bucket, prefix, limit) |> promise.map(to_result)
+}
+
+/// keys のものを、まとめて消す。なくても成功とする。1 回に 1000 個まで
+pub fn delete_many(
+  bucket: Bucket,
+  keys: List(String),
+) -> Promise(Result(Nil, String)) {
+  remove_many(bucket, keys) |> promise.map(to_result)
+}
+
 /// なくても成功とする
 pub fn delete(bucket: Bucket, key: String) -> Promise(Result(Nil, String)) {
   remove(bucket, key) |> promise.map(to_result)
@@ -174,6 +196,18 @@ pub fn start_writing_text(
   key: String,
   text: String,
 ) -> Promise(Outcome(Nil))
+
+@external(javascript, "./r2.ts", "list")
+@internal
+pub fn start_listing(
+  bucket: Bucket,
+  prefix: String,
+  limit: Int,
+) -> Promise(Outcome(List(Listed)))
+
+@external(javascript, "./r2.ts", "removeMany")
+@internal
+pub fn remove_many(bucket: Bucket, keys: List(String)) -> Promise(Outcome(Nil))
 
 @external(javascript, "./r2.ts", "remove")
 @internal

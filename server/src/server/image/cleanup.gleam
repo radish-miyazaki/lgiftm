@@ -2,14 +2,23 @@
 
 import core/image_id.{type ImageId}
 import gleam/list
+import gleam/result
 import server/image/delete.{type Buckets}
 import server/image/last_run.{type Checked}
 import server/image/record
+import server/image/upload
 import server/platform/d1.{type BatchError, type Database}
 import server/platform/promise.{type Promise}
+import server/platform/r2.{type Bucket, Listed}
 
 // 1 回に、種類ごとに片付ける枚数。残りは次の回に回す
 const batch_size = 20
+
+// 1 回に調べる、検査前の画像の枚数。残りは次の回に回す
+const upload_batch_size = 100
+
+// 1 時間。これより前に置いた検査前の画像は、発行が終わったか、止まっている
+const upload_seconds = 3600
 
 pub type Report {
   /// finished は行まで消した枚数、abandoned は発行の途中から削除中にした枚数。
@@ -33,6 +42,35 @@ pub fn clean(
     abandoned: abandoned.count,
     failures: list.append(finished.failures, abandoned.failures),
   )
+}
+
+/// 検査前の bucket を 1 回に決まった枚数まで調べ、その中の時間のたったものを消し、消した枚数を返す。
+/// どれを消すかは、D1 の行を見ずに決める。失敗の理由は、ログに書く文
+pub fn clean_uploads(
+  uploads: Bucket,
+  checked checked: Checked,
+) -> Promise(Result(Int, String)) {
+  let now = last_run.now(checked)
+  use listed <- promise.try(
+    r2.list(uploads, prefix: upload.key_prefix, limit: upload_batch_size)
+    |> promise.map_error(fn(reason) { "検査前の画像を探せない: " <> reason }),
+  )
+  let keys = {
+    use Listed(key:, uploaded_at:) <- list.filter_map(listed)
+    case uploaded_at <= now - upload_seconds {
+      True -> Ok(key)
+      False -> Error(Nil)
+    }
+  }
+  case keys {
+    [] -> promise.resolve(Ok(0))
+    _ -> {
+      use deleted <- promise.map(r2.delete_many(uploads, keys))
+      deleted
+      |> result.replace(list.length(keys))
+      |> result.map_error(fn(reason) { "古い検査前の画像を消せない: " <> reason })
+    }
+  }
 }
 
 type Progress {

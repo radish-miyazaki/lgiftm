@@ -2,9 +2,12 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { Miniflare } from "miniflare";
-import { Result$Error$0, Result$isOk } from "../../build/dev/javascript/server/gleam.mjs";
+import { Result$Error$0, Result$isOk, Result$Ok } from "../../build/dev/javascript/server/gleam.mjs";
 import { serveImage } from "../../build/dev/javascript/server/server/image_storage.ts";
+import { clean_uploads } from "../../build/dev/javascript/server/server/image/cleanup.mjs";
 import { copy } from "../../build/dev/javascript/server/server/image/upload.mjs";
+import { backend, migrate } from "../server/backend.ts";
+import { createChecked } from "../server/image/checked.ts";
 import { checkRange, publish, storeGif, UploadError$isImageExists } from "../server/image_upload.ts";
 
 const miniflare = new Miniflare({
@@ -85,16 +88,39 @@ test("検査前の画像が置き直されていたら、写さない", async ()
 test("公開用の画像に、渡した情報を付ける", async () => {
   const key = "i/abcdefghijklmnopqrstuvwx04.gif";
   const metadata = { account_id: "7", phrase: "ship-it", copied_at: "1800000000" };
-  const stored = await uploads.put(key, gif(5));
+  const uploadKey = "upload/abcdefghijklmnopqrstuvwx04.gif";
+  const stored = await uploads.put(uploadKey, gif(5));
   assert.ok(stored);
   const { etag, version, size } = stored;
   assert.equal(
-    await copy(uploads, images, JSON.stringify({ upload: { key, etag, version, size }, metadata })),
+    await copy(
+      uploads,
+      images,
+      JSON.stringify({ upload: { key: uploadKey, etag, version, size }, image_key: key, metadata }),
+    ),
     '{"done":true}',
   );
   const image = await images.head(key);
   assert.deepEqual(image?.customMetadata, metadata);
   assert.equal(image?.httpMetadata?.contentType, "image/gif");
+});
+
+test("古い検査前の画像だけを消し、公開用の bucket を渡しても、何も消さない", async () => {
+  const names = ["upload/a.gif", "upload/b.gif"];
+  for (const name of names) await uploads.put(name, gif(5));
+  await images.put("i/abcdefghijklmnopqrstuvwx05.gif", gif(5));
+  const now = Math.floor(Date.now() / 1000);
+  const database = await backend.connect();
+  await migrate(database);
+  const remaining = async () => (await uploads.list({ prefix: "upload/" })).objects.map(({ key }) => key);
+  assert.deepEqual(await clean_uploads(uploads, await createChecked(database, now)), Result$Ok(0));
+  const kept = await remaining();
+  assert.ok(names.every((name) => kept.includes(name)));
+  const later = await createChecked(database, now + 2 * 3600);
+  assert.equal(Result$isOk(await clean_uploads(uploads, later)), true);
+  assert.deepEqual(await remaining(), []);
+  assert.deepEqual(await clean_uploads(images, later), Result$Ok(0));
+  assert.ok(await images.head("i/abcdefghijklmnopqrstuvwx05.gif"));
 });
 
 test("R2 の ETag で、変わっていない画像に 304 を返す", async () => {

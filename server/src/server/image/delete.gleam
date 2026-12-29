@@ -4,6 +4,7 @@ import core/image_id.{type ImageId}
 import gleam/list
 import server/image
 import server/image/record
+import server/image/upload
 import server/platform/d1.{type BatchError, type Database}
 import server/platform/promise.{type Promise}
 import server/platform/r2.{type Bucket}
@@ -27,9 +28,17 @@ pub type DeleteError {
   NotErased(reasons: List(String))
 }
 
-/// R2 の bucket から消す処理を作る。どの bucket でも、キーは同じ
-pub fn erase(bucket: Bucket) -> Erase {
-  fn(id) { r2.delete(bucket, image.key(id)) }
+/// bucket ごとの消す処理を作る。キーは、公開用と停止用で同じ
+pub fn buckets(
+  public public: Bucket,
+  stopped stopped: Bucket,
+  uploads uploads: Bucket,
+) -> Buckets {
+  Buckets(
+    public: fn(id) { r2.delete(public, image.key(id)) },
+    stopped: fn(id) { r2.delete(stopped, image.key(id)) },
+    uploads: fn(id) { r2.delete(uploads, upload.key(id)) },
+  )
 }
 
 /// 削除する状態にしてから、全部の bucket の画像を消す。

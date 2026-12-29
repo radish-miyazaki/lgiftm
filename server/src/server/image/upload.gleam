@@ -31,6 +31,13 @@ const range_bytes = 524_288
 
 const content_type = "image/gif"
 
+/// この文字で始まるキーだけを、cleanup.clean_uploads が消す。公開用のキー（image.key）は、i/ で始まる
+pub const key_prefix = "upload/"
+
+pub fn key(id: ImageId) -> String {
+  key_prefix <> image_id.to_string(id) <> ".gif"
+}
+
 /// 自分を呼ぶ入口。1 回呼ぶごとに、別の実行になる。
 /// 別の実行には Gleam の値を渡せないので、文字列で渡し、文字列を受け取る
 pub type Steps {
@@ -53,7 +60,7 @@ pub fn store(
   now now: fn() -> Int,
 ) -> Store {
   fn(id: ImageId, request: record.Request, check_run) {
-    let key = image.key(id)
+    let key = key(id)
     use stored <- promise.try(
       r2.replace(uploads, key, body, content_type:)
       |> promise.map_error(StoreFailed),
@@ -61,6 +68,7 @@ pub fn store(
     let upload = Upload(key:, stored:)
     use result <- promise.chain(check_and_copy(
       upload,
+      id,
       request,
       images,
       steps,
@@ -85,12 +93,14 @@ type CheckRun =
 // 全部の範囲を確かめ終わるまで、公開用の bucket には置かない
 fn check_and_copy(
   upload: Upload,
+  id: ImageId,
   request: record.Request,
   images: Bucket,
   steps: Steps,
   check_run: CheckRun,
   now: fn() -> Int,
 ) -> Promise(Result(Gif, StoreError)) {
+  let image_key = image.key(id)
   let size = upload.stored.size
   use <- bool.guard(
     when: size != request.bytes,
@@ -108,13 +118,13 @@ fn check_and_copy(
   use Nil <- promise.try(check_run() |> promise.map_error(Interrupted))
   use is_copied <- promise.try(call(
     steps.copy,
-    copy_to_json(Copy(upload:, metadata: metadata(request, now()))),
+    copy_to_json(Copy(upload:, image_key:, metadata: metadata(request, now()))),
     decode.bool,
   ))
   case is_copied {
     True -> promise.resolve(Ok(gif))
     False -> {
-      use existing <- promise.map(r2.head(images, upload.key))
+      use existing <- promise.map(r2.head(images, image_key))
       case existing {
         // 前に写し終えて、応答だけが届かなかったときは、同じ画像がある
         Ok(Some(Stored(etag:, version: _, size:)))
@@ -208,12 +218,12 @@ pub fn copy(
   to images: Bucket,
   input input: String,
 ) -> Promise(String) {
-  use Copy(upload:, metadata:) <- answer(input, copy_decoder())
+  use Copy(upload:, image_key:, metadata:) <- answer(input, copy_decoder())
   let Upload(key:, stored:) = upload
   use body <- promise.try(r2.open(uploads, key, stored))
   use is_copied <- promise.map(r2.create(
     images,
-    key,
+    image_key,
     body,
     content_type:,
     metadata:,
@@ -236,7 +246,7 @@ type Check {
 }
 
 type Copy {
-  Copy(upload: Upload, metadata: List(#(String, String)))
+  Copy(upload: Upload, image_key: String, metadata: List(#(String, String)))
 }
 
 fn call(
@@ -296,17 +306,19 @@ fn copy_to_json(copy: Copy) -> Json {
   }
   json.object([
     #("upload", upload_to_json(copy.upload)),
+    #("image_key", json.string(copy.image_key)),
     #("metadata", json.object(metadata)),
   ])
 }
 
 fn copy_decoder() -> Decoder(Copy) {
   use upload <- decode.field("upload", upload_decoder())
+  use image_key <- decode.field("image_key", decode.string)
   use metadata <- decode.field(
     "metadata",
     decode.dict(decode.string, decode.string),
   )
-  decode.success(Copy(upload:, metadata: dict.to_list(metadata)))
+  decode.success(Copy(upload:, image_key:, metadata: dict.to_list(metadata)))
 }
 
 fn upload_to_json(upload: Upload) -> Json {

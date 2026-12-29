@@ -2,13 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type ImageId$, to_string } from "../../../build/dev/javascript/core/core/image_id.mjs";
-import {
-  type Result,
-  Result$Error,
-  Result$isOk,
-  Result$Ok,
-  Result$Ok$0,
-} from "../../../build/dev/javascript/server/gleam.mjs";
+import { type Result, Result$Error, Result$Ok } from "../../../build/dev/javascript/server/gleam.mjs";
 import {
   clean,
   Report$Report$abandoned,
@@ -16,10 +10,9 @@ import {
   Report$Report$finished,
 } from "../../../build/dev/javascript/server/server/image/cleanup.mjs";
 import { Buckets$Buckets } from "../../../build/dev/javascript/server/server/image/delete.mjs";
-import { check } from "../../../build/dev/javascript/server/server/image/last_run.mjs";
-import type { Bucket } from "../../../build/dev/javascript/server/server/platform/r2.ts";
 import type { Database } from "../../../build/dev/javascript/server/server/platform/d1.ts";
 import { backend, migrate } from "../backend.ts";
+import { createChecked } from "./checked.ts";
 
 const NOW = 1_800_000_000;
 const HOUR = 3600;
@@ -58,19 +51,6 @@ async function create(rows: Record<string, Row>) {
         [row["state"], row["state_changed_at"]],
       ]),
     );
-  // 片付ける前に要る、D1 が過去に戻されていないことを確かめた印
-  await exec("UPDATE health SET last_run_at = 1");
-  const records: Bucket = {
-    get: async () => ({ version: "", body: new Blob(["1"]).stream() }),
-    put: async () => ({ etag: "", version: "", size: 1 }),
-    head: async () => assert.fail(),
-    delete: async () => assert.fail(),
-  };
-  async function createChecked(now: number) {
-    const checked = await check(database, records, now);
-    assert.ok(Result$isOk(checked));
-    return Result$Ok$0(checked)!;
-  }
   const erased: string[] = [];
   return {
     database,
@@ -91,7 +71,7 @@ async function create(rows: Record<string, Row>) {
         erased.push(`${name} ${target} ${(await images())[target]?.[0]}`);
         return fail(name, target) ? Result$Error("失敗") : Result$Ok(undefined);
       });
-      const checked = await createChecked(now);
+      const checked = await createChecked(database, now);
       await exec(change);
       const report = await clean(connection, Buckets$Buckets(open!, stopped!, uploads!), checked);
       return {
