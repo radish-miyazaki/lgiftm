@@ -1,8 +1,9 @@
 // GitHub の代わりに、code の発行、token との交換、ID の読み取りをする。
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import type { Fetch, OAuthApp } from "./session.ts";
+import type { Fetch } from "../../build/dev/javascript/server/server/platform/http.ts";
 
+type OAuthApp = { clientId: string; clientSecret: string; redirectUri: string };
 type Grant = { accountId: number; challenge: string };
 
 export class FakeGitHub {

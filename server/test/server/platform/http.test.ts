@@ -9,6 +9,9 @@ import {
   cookie,
   get,
   header,
+  method,
+  network,
+  path,
   post_form,
   query,
   Reply$Reply,
@@ -31,6 +34,19 @@ test("ない引数は空の文字列に、ないか空のヘッダーは None �
   assert.deepEqual(header(request, "Origin"), Option$Some("https://screen.example"));
   assert.deepEqual(header(request, "content-type"), Option$None());
   assert.deepEqual(header(request, "x-empty"), Option$None());
+});
+
+test("method と、引数を除いた path を読む", () => {
+  const request = new Request(`${URL}/a%2Fb/?c=/d#e`, { method: "POST" });
+  assert.deepEqual([method(request), path(request)], ["POST", "/path/a%2Fb/"]);
+});
+
+test("送り元のネットワークを、Cloudflare が付けるヘッダーだけから読む", () => {
+  const read = (headers: Record<string, string>) => network(new Request(URL, { headers }));
+  const other = { "x-forwarded-for": "192.0.2.9", "x-real-ip": "192.0.2.9" };
+  assert.deepEqual(read({ ...other, "cf-connecting-ip": "192.0.2.1" }), Option$Some("192.0.2.1"));
+  assert.deepEqual(read({ ...other, "cf-connecting-ip": "2001:db8:1:2:3::4" }), Option$Some("2001:db8:1:2"));
+  assert.deepEqual(read(other), Option$None());
 });
 
 test("名前が全部同じ Cookie だけを読む", () => {

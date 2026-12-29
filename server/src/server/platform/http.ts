@@ -14,6 +14,10 @@ export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 const TIMEOUT_MS = 10_000;
 
+export const method = (request: Request): string => request.method;
+
+export const path = (request: Request): string => new URL(request.url).pathname;
+
 export const readHeader = (request: Request, name: string): string => request.headers.get(name) ?? "";
 
 export const query = (request: Request, name: string): string => new URL(request.url).searchParams.get(name) ?? "";

@@ -1,9 +1,10 @@
 import { bindings, defineConfig } from "cf/config";
+import { PRODUCTION, STAGING } from "./hosts.ts";
 
 export default defineConfig(({ mode }) => ({
   worker: {
     name: mode === "production" ? "lgiftm-api" : "lgiftm-api-staging",
-    entrypoint: "./server/build/dev/javascript/server/server/worker.ts",
+    entrypoint: "./server/build/dev/javascript/server/server/api_worker.ts",
     compatibilityDate: "2026-12-16",
     // 割り当てたホスト名だけで応答する
     workersDev: false,
@@ -12,6 +13,17 @@ export default defineConfig(({ mode }) => ({
     assets: { runWorkerFirst: ["/api/*"], notFoundHandling: "single-page-application" },
     env: {
       VERSION: bindings.versionMetadata(),
+      ORIGIN: bindings.text(`https://${(mode === "production" ? PRODUCTION : STAGING).screen}`),
+      // GitHub の OAuth App の Client ID。前が本番、後ろが staging の値。空のままでは、デプロイの前のチェックで止まる
+      GITHUB_CLIENT_ID: bindings.text(mode === "production" ? "" : ""),
+      // 値は、Cloudflare の画面で入れる
+      GITHUB_CLIENT_SECRET: bindings.secret(),
+      LOGIN_LIMITER: bindings.rateLimit({
+        // 回数を数える場所の番号。staging のログインを本番の回数に足さないように、2 つに分ける
+        namespace: mode === "production" ? "1002" : "1001",
+        // period は秒
+        simple: { limit: 10, period: 60 },
+      }),
       ...(mode === "production"
         ? {}
         : {

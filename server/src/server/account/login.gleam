@@ -2,13 +2,14 @@
 
 import gleam/int
 import gleam/json
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import server/account/github.{type AccountError, type OAuthApp, OAuthApp}
 import server/account/session
 import server/platform/d1.{type BatchError, type Database}
 import server/platform/http.{type Fetch, type Reply, type Request}
+import server/platform/limiter.{type Limiter}
 import server/platform/log
 import server/platform/promise.{type Promise}
 import server/platform/secret
@@ -35,6 +36,8 @@ pub type LoginError {
   Refused(reason: String)
   /// GitHub か D1 が失敗した。詳しい理由は、ログに書く
   Failed
+  /// 短い間に、同じネットワークから何度もログインしようとした
+  TooManyTries
   /// 発行を許されておらず、発行した画像もない
   NotInvited
 }
@@ -44,7 +47,7 @@ pub type Callback {
   Callback(state: String, code: String, error: String)
 }
 
-/// 画面のスクリプトが送った要求かを確かめる。データを変える処理の前に、必ず呼ぶ
+/// 画面のスクリプトが送った要求かを確かめる
 pub fn is_from_screen(
   request: Request,
   origin origin: String,
@@ -54,29 +57,18 @@ pub fn is_from_screen(
   && http.header(request, "content-type") == Some(content_type)
 }
 
-/// 次に開く GitHub の URL を返す。本人の知らないうちに、ほかのサイトがログインを始められないように、画面からの要求だけを受ける
-pub fn start(request: Request, app: App) -> Promise(Reply) {
-  case
-    is_from_screen(
-      request,
-      origin: app.origin,
-      content_type: "application/json",
-    )
-  {
-    False -> promise.resolve(http.reply(403))
-    True -> {
-      let state = secret.create()
-      let verifier = secret.create()
-      use challenge <- promise.map(secret.hash(verifier))
-      let url = github.authorize_url(to_oauth_app(app), state:, challenge:)
-      http.json_reply(json.object([#("url", json.string(url))]))
-      |> http.set_cookie(
-        cookie_name,
-        state <> "." <> verifier,
-        seconds: cookie_seconds,
-      )
-    }
-  }
+/// 次に開く GitHub の URL を返す。本人の知らないうちに、ほかのサイトがログインを始められないように、画面からの要求のときだけ呼ぶ
+pub fn start(app: App) -> Promise(Reply) {
+  let state = secret.create()
+  let verifier = secret.create()
+  use challenge <- promise.map(secret.hash(verifier))
+  let url = github.authorize_url(to_oauth_app(app), state:, challenge:)
+  http.json_reply(json.object([#("url", json.string(url))]))
+  |> http.set_cookie(
+    cookie_name,
+    state <> "." <> verifier,
+    seconds: cookie_seconds,
+  )
 }
 
 /// GitHub から戻った要求を確かめ、セッションを作る。結果によらず、画面に移る。now は、1970 年からの秒数（UTC）
@@ -84,10 +76,11 @@ pub fn finish(
   request: Request,
   app: App,
   database: Database,
+  limiter: Limiter,
   fetch: Fetch,
   now now: Int,
 ) -> Promise(Reply) {
-  use result <- promise.map(log_in(request, app, database, fetch, now))
+  use result <- promise.map(log_in(request, app, database, limiter, fetch, now))
   let path = destination(result)
   let reply =
     http.reply(302) |> http.with_header("location", app.origin <> path)
@@ -101,6 +94,7 @@ pub fn finish(
     Error(Cancelled)
     | Error(Refused(reason: _))
     | Error(Failed)
+    | Error(TooManyTries)
     | Error(NotInvited) -> http.clear_cookie(reply, cookie_name)
   }
 }
@@ -109,6 +103,7 @@ fn log_in(
   request: Request,
   app: App,
   database: Database,
+  limiter: Limiter,
   fetch: Fetch,
   now: Int,
 ) -> Promise(Result(String, LoginError)) {
@@ -121,6 +116,7 @@ fn log_in(
     }
     Ok(code) -> {
       let logged_in = {
+        use Nil <- promise.try(count(limiter, request))
         use account_id <- promise.try(
           github.fetch_account_id(fetch, to_oauth_app(app), code:, verifier:)
           |> promise.map_error(fail_account),
@@ -136,12 +132,34 @@ fn log_in(
   }
 }
 
-// Cookie は「state.verifier」の形。ない側は空の文字列にし、2 つ目の . から後ろは使わない
+// GitHub を呼ぶ回数を抑えるために、呼ぶ直前に数える
+fn count(
+  limiter: Limiter,
+  request: Request,
+) -> Promise(Result(Nil, LoginError)) {
+  let counted = case http.network(request) {
+    Some(network) -> limiter.count(limiter, network)
+    // 空のキーで数えると、全員の回数がまとまる
+    None -> promise.resolve(limiter.Unknown(reason: "送り元のアドレスがない"))
+  }
+  use decision <- promise.map(counted)
+  case decision {
+    limiter.Allowed -> Ok(Nil)
+    limiter.Exceeded -> Error(TooManyTries)
+    // 本人の確認には関わらないので、数えられないだけでログインを止めない
+    limiter.Unknown(reason:) -> {
+      log.error("ログインの回数を数えられない", reason)
+      Ok(Nil)
+    }
+  }
+}
+
+// Cookie は「state.verifier」の形。verifier がなければ、両方を空の文字列にする。state が空なら、check_callback が断る。
+// 2 つ目の . から後ろは使わない
 fn split_cookie(cookie: String) -> #(String, String) {
   case string.split(cookie, on: ".") {
-    [state, verifier, ..] -> #(state, verifier)
-    [state] -> #(state, "")
-    [] -> #("", "")
+    [state, verifier, ..] if verifier != "" -> #(state, verifier)
+    _ -> #("", "")
   }
 }
 
@@ -174,18 +192,15 @@ pub fn destination(result: Result(a, LoginError)) -> String {
     Error(Cancelled) -> "/?login=cancelled"
     Error(NotStarted) -> "/?login=not-started"
     Error(Refused(reason: _)) | Error(Failed) -> "/?login=failed"
+    Error(TooManyTries) -> "/?login=too-many-tries"
     Error(NotInvited) -> "/?login=not-invited"
   }
 }
 
 fn log_refusal(error: LoginError) -> Nil {
   case error {
-    Refused(reason:) ->
-      log.error(
-        "GitHub が、ログインを断って戻した",
-        log.shorten(reason, to: max_reason_length),
-      )
-    Cancelled | NotStarted | Failed | NotInvited -> Nil
+    Refused(reason:) -> log.error("GitHub が、ログインを断って戻した", quote(reason))
+    Cancelled | NotStarted | Failed | TooManyTries | NotInvited -> Nil
   }
 }
 
@@ -202,14 +217,17 @@ fn fail_account(error: AccountError) -> LoginError {
 
 fn describe_response(status: Int, error: github.ResponseError) -> String {
   let reason = case error {
-    // 応答の文字列なので、改行などを JSON の書き方に直す
-    github.Refused(reason:) ->
-      log.shorten(reason, to: max_reason_length)
-      |> json.string
-      |> json.to_string
+    github.Refused(reason:) -> quote(reason)
     github.UnexpectedResponse -> "応答の形が違う"
   }
   int.to_string(status) <> " " <> reason
+}
+
+// 外から来た文なので、短く切り、改行などを JSON の書き方に直す
+fn quote(reason: String) -> String {
+  log.shorten(reason, to: max_reason_length)
+  |> json.string
+  |> json.to_string
 }
 
 fn fail_session(error: session.StartError) -> LoginError {
@@ -222,25 +240,14 @@ fn fail_session(error: session.StartError) -> LoginError {
   }
 }
 
+/// 画面からの要求のときだけ呼ぶ
 pub fn log_out(
   request: Request,
-  app: App,
   database: Database,
 ) -> Promise(Result(Reply, BatchError)) {
-  case
-    is_from_screen(
-      request,
-      origin: app.origin,
-      content_type: "application/json",
-    )
-  {
-    False -> promise.resolve(Ok(http.reply(403)))
-    True -> {
-      use ended <- promise.map(session.end(database, request))
-      use _ <- result.map(ended)
-      http.reply(204) |> session.clear_cookie
-    }
-  }
+  use ended <- promise.map(session.end(database, request))
+  use _ <- result.map(ended)
+  http.reply(204) |> session.clear_cookie
 }
 
 fn to_oauth_app(app: App) -> OAuthApp {
