@@ -45,7 +45,7 @@ async function createPng(page: Page): Promise<File> {
   return { name: "b.png", mimeType: "image/png", buffer: Buffer.from(url.split(",")[1]!, "base64") };
 }
 
-async function openPage(browser: Browser, viewport: typeof PC, reducedMotion: "reduce" | "no-preference") {
+async function openPage(browser: Browser, viewport: typeof PC, reducedMotion: "reduce" | "no-preference", path = "/") {
   const page = await browser.newPage({ viewport, reducedMotion });
   const problems: string[] = [];
   const requests: string[] = [];
@@ -63,7 +63,8 @@ async function openPage(browser: Browser, viewport: typeof PC, reducedMotion: "r
   page.on("request", (request) => {
     if (!request.url().startsWith("blob:")) requests.push(`${request.method()} ${request.url()}`);
   });
-  await page.goto(origin);
+  await page.goto(origin + path);
+  await page.getByRole("button", { name: "ログイン" }).waitFor();
   return { page, problems, requests };
 }
 
@@ -80,6 +81,13 @@ const waitForTime = (page: Page, time: string) =>
       }),
     `${time} / 0.55`,
   );
+
+// 縦と横に、スクロールできる長さ
+const measureOverflow = (page: Page) =>
+  page.evaluate(() => [
+    document.documentElement.scrollWidth - innerWidth,
+    document.documentElement.scrollHeight - innerHeight,
+  ]);
 
 const open = (page: Page, file: File) => page.getByLabel("画像を開く").setInputFiles(file);
 
@@ -182,6 +190,11 @@ for (const [type, viewports] of [
       test(`GIF を開き、プレビューと同じ見た目の GIF を保存する: ${size}`, async () => {
         const { page, problems, requests } = await openPage(browser, viewport, "reduce");
         await page.getByText("ここにドロップしてください").waitFor();
+        // ログインを押したことがなければ、API に聞かない
+        assert.deepEqual(
+          requests.filter((request) => request.includes("/api/")),
+          [],
+        );
         requests.length = 0;
         await open(page, gif);
         // 動きを減らす設定なので、最初のコマで止まっている
@@ -202,12 +215,36 @@ for (const [type, viewports] of [
         // 開いて書き出す間に読むのは、Web Worker のファイルだけ
         const others = requests.filter((request) => !request.startsWith(`GET ${origin}/assets/image_worker-`));
         assert.deepEqual(others, []);
-        // 縦にも横にもスクロールしない
-        const overflow = await page.evaluate(() => [
-          document.documentElement.scrollWidth - innerWidth,
-          document.documentElement.scrollHeight - innerHeight,
-        ]);
-        assert.deepEqual(overflow, [0, 0]);
+        assert.deepEqual(await measureOverflow(page), [0, 0]);
+        assert.deepEqual(problems, []);
+        await page.close();
+      });
+
+      test(`ログインできずに戻った理由を、1 回だけ出す: ${size}`, async () => {
+        const { page, problems } = await openPage(browser, viewport, "reduce", "/?login=not-invited");
+        const notice = page.getByText("招待された人だけが発行できます。");
+        await notice.waitFor();
+        assert.equal(page.url(), `${origin}/`);
+        assert.deepEqual(await measureOverflow(page), [0, 0]);
+        await page.reload();
+        await page.getByRole("button", { name: "ログイン" }).waitFor();
+        assert.equal(await notice.count(), 0);
+        assert.deepEqual(problems, []);
+        await page.close();
+      });
+
+      test(`ログインを押したことがあれば、開くたびに、ログインしているかを API に聞く: ${size}`, async () => {
+        const { page, problems, requests } = await openPage(browser, viewport, "reduce");
+        await page.evaluate(() => localStorage.setItem("login", "1"));
+        for (let i = 0; i < 2; i++) {
+          requests.length = 0;
+          await page.reload();
+          await page.getByRole("button", { name: "ログイン" }).waitFor();
+          assert.deepEqual(
+            requests.filter((request) => request.includes("/api/")),
+            [`GET ${origin}/api/auth/session`],
+          );
+        }
         assert.deepEqual(problems, []);
         await page.close();
       });

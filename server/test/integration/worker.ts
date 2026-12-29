@@ -42,7 +42,12 @@ test("ほかのパスは、画面の HTML とヘッダーを返す", async () =>
     const response = await get(path);
     assert.equal(response.status, 200, path);
     assert.match(await response.text(), /<div id="app">/, path);
-    assert.match(response.headers.get("content-security-policy") ?? "", /default-src 'none'/, path);
+    assert.equal(
+      response.headers.get("content-security-policy"),
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      path,
+    );
     assert.equal(response.headers.get("x-content-type-options"), "nosniff", path);
   }
 });

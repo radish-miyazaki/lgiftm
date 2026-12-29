@@ -5,14 +5,17 @@ import { setImmediate } from "node:timers/promises";
 import type { Request, Response } from "../../build/dev/javascript/client/client/platform/player.ts";
 import {
   app,
+  Message$ApiCheckedAccount,
+  Message$ApiEndedSession,
   Message$UserCancelledExporting,
   Message$UserCancelledOpening,
   Message$UserClickedExport,
+  Message$UserClickedLogout,
   Message$UserClickedPlay,
   type Message$,
 } from "../../build/dev/javascript/client/client/page.mjs";
 import { max_file_bytes } from "../../build/dev/javascript/client/client/source.mjs";
-import { Result$Ok$0 } from "../../build/dev/javascript/client/gleam.mjs";
+import { Result$Ok, Result$Ok$0 } from "../../build/dev/javascript/client/gleam.mjs";
 import { dispatch, send, start_server_component } from "../../build/dev/javascript/lustre/lustre.mjs";
 import { register_callback } from "../../build/dev/javascript/lustre/lustre/server_component.mjs";
 
@@ -84,6 +87,10 @@ Object.assign(globalThis, {
     addEventListener: (name: string, listener: (event: object) => void) => listeners.set(name, listener),
     querySelector: () => ({ getContext: () => context }),
   },
+  // 「戻る」で戻ったときの動きは、account.test.ts で確かめる
+  addEventListener() {},
+  // API の応答は、account.test.ts で確かめる
+  fetch: () => new Promise(() => {}),
   matchMedia: () => ({ matches: false }),
   setTimeout(callback: () => void, milliseconds: number) {
     const timer = { at: time + milliseconds, callback };
@@ -165,6 +172,18 @@ test("中止するか、大きすぎるファイルを選ぶと、開いてい�
   assert.equal(second.isTerminated, false);
   assert.equal(await drop(max_file_bytes + 1), second);
   assert.equal(second.isTerminated, true);
+});
+
+test("ログアウトの答えを待つ間にドロップした画像は、開かない", async () => {
+  const { act, drop } = await start();
+  await act(Message$ApiCheckedAccount(Result$Ok(true)));
+  await act(Message$UserClickedLogout());
+  const count = workers.length;
+  await drop();
+  assert.equal(workers.length, count);
+  await act(Message$ApiEndedSession(Result$Ok(undefined)));
+  await drop();
+  assert.equal(workers.length, count + 1);
 });
 
 test("プレビューと同じ時間で書き出し、ダウンロードの URL を作る", async () => {

@@ -96,6 +96,15 @@ button:focus-visible {
   outline-offset: -2px;
 }
 
+.account {
+  justify-self: end;
+}
+
+.account:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
 .export {
   justify-self: end;
   padding: 0 1rem;
