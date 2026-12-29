@@ -30,10 +30,10 @@ const FORMATTED = /\.(?:ts|json|css)$/;
 // prettier を導入する前からあるファイル
 const NOT_FORMATTED = /^tools\/check-files\//;
 
-// 失敗したときだけ、出力を返す
-function run(command: string, args: string[], folder = "."): Promise<string[]> {
+// 失敗したときだけ、出力を返す。timeout はミリ秒で、0 なら時間を限らない
+function run(command: string, args: string[], folder = ".", timeout = 0): Promise<string[]> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd: join(ROOT, folder), stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { cwd: join(ROOT, folder), stdio: ["ignore", "pipe", "pipe"], timeout });
     const output: Buffer[] = [];
     child.stdout.on("data", (data: Buffer) => output.push(data));
     child.stderr.on("data", (data: Buffer) => output.push(data));
@@ -163,7 +163,12 @@ function stepsOf(mode: string): Step[] {
   return [
     ...fast,
     { name: "Gleam のテスト", run: () => inPackages(PACKAGES, (name) => run("gleam", ["test"], name)) },
-    { name: "TypeScript のテスト", run: () => run("node", ["--test", ...tests]) },
+    {
+      name: "TypeScript のテスト",
+      // 1 つのテストが時間切れになっても、タイマーや接続が残っていると node が終わらないので、全体の時間も限る。
+      // --test-force-exit でも終わるが、await を忘れたテストの失敗を見逃すので、使わない
+      run: () => run("node", ["--test", "--test-timeout=60000", ...tests], ".", 180_000),
+    },
   ];
 }
 
