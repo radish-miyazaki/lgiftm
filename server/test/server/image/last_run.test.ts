@@ -2,7 +2,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Result$Error$0, Result$isOk, Result$Ok$0 } from "../../../build/dev/javascript/server/gleam.mjs";
-import { check, describe, now } from "../../../build/dev/javascript/server/server/image/last_run.mjs";
+import {
+  Comparison$isNotRewound,
+  Comparison$NotRewound$checked,
+  check,
+  describe,
+  last_run,
+  now,
+} from "../../../build/dev/javascript/server/server/image/last_run.mjs";
 import type { Database } from "../../../build/dev/javascript/server/server/platform/d1.ts";
 import type { Bucket } from "../../../build/dev/javascript/server/server/platform/r2.ts";
 import { backend, migrate } from "../backend.ts";
@@ -57,19 +64,22 @@ async function create({ r2 = String(NOW - HOUR), ...rest }: { d1?: number | unde
       const [row] = await exec("SELECT health.last_run_at, settings.is_stopped FROM health, settings");
       return [row?.["last_run_at"], file.text, row?.["is_stopped"]];
     },
-    // 続けてよければ日時、だめなら理由
+    // 片付けてよければ日時、最初の日時を書いたら first、だめなら理由
     async run({
       at = NOW,
       database: other = connection,
       bucket = {},
     }: { at?: number; database?: Database; bucket?: Partial<Bucket> } = {}) {
       const result = await check(other, { ...records, ...bucket }, at);
-      return Result$isOk(result) ? now(Result$Ok$0(result)!) : describe(Result$Error$0(result)!);
+      if (!Result$isOk(result)) return describe(Result$Error$0(result)!);
+      const comparison = Result$Ok$0(result)!;
+      return Comparison$isNotRewound(comparison) ? now(Comparison$NotRewound$checked(comparison)) : "first";
     },
   };
 }
 
 const REWOUND = "D1 が過去に戻されたので、発行を止めた";
+const NO_RECORD = "R2 に、前回の日時がない";
 const INVALID = "R2 に置かれた、前回の日時の形が違う";
 const fail = async () => Promise.reject(new Error("失敗"));
 
@@ -81,6 +91,15 @@ test("前回と同じか、D1 のほうが新しければ、D1、R2 の順に今
     assert.deepEqual(await state(), [NOW, String(NOW), 0]);
     assert.deepEqual(calls, ["R2 を読む", "D1", "R2 に書く"]);
   }
+});
+
+test("D1 の日時が今より先なら、D1 の日時を R2 に書き、確かめた日時として渡す", async () => {
+  const { connection, records, file } = await create({ d1: NOW + 1 });
+  const result = await check(connection, records, NOW);
+  const comparison = Result$isOk(result) && Result$Ok$0(result);
+  assert.ok(comparison && Comparison$isNotRewound(comparison));
+  const checked = Comparison$NotRewound$checked(comparison);
+  assert.deepEqual([now(checked), last_run(checked), file.text], [NOW, NOW + 1, String(NOW + 1)]);
 });
 
 test("D1 のほうが古ければ、日時をそろえるまで、発行を止めたままにし、日時を書かない", async () => {
@@ -110,25 +129,90 @@ test("health の行がなければ、過去に戻されたとみなす", async (
   assert.equal((await exec("SELECT is_stopped FROM settings"))[0]?.["is_stopped"], 1);
 });
 
-test("R2 の日時がないか、読めなければ、D1 に触らずに終える", async () => {
-  const cases: [string | null, string][] = [
-    [null, "R2 に、前回の日時がない"],
-    ["", INVALID],
-    ["0", INVALID],
-    ["-1", INVALID],
-    ["1.5", INVALID],
-    ["2027-01-15", INVALID],
-    [`${NOW} ${NOW}`, INVALID],
-  ];
-  for (const [r2, reason] of cases) {
-    const { run, state, calls } = await create({ r2 });
-    assert.equal(await run(), reason, String(r2));
-    assert.deepEqual(calls, ["R2 を読む"]);
-    assert.deepEqual(await state(), [NOW - HOUR, r2, 0]);
+test("R2 の日時を読めなければ、D1 に触らずに終える", async () => {
+  for (const r2 of ["", "0", "-1", "1.5", "2027-01-15", `${NOW} ${NOW}`]) {
+    // 0 は、migration の直後
+    for (const d1 of [NOW - HOUR, 0]) {
+      const { run, state, calls } = await create({ d1, r2 });
+      assert.equal(await run(), INVALID, r2);
+      assert.deepEqual(calls, ["R2 を読む"]);
+      assert.deepEqual(await state(), [d1, r2, 0]);
+    }
   }
   const { run, calls } = await create();
   assert.equal(await run({ bucket: { get: fail } }), "R2 から、前回の日時を読めない: Error: 失敗");
   assert.deepEqual(calls, []);
+});
+
+test("migration の直後で、R2 にも日時がなければ、最初の日時を書き、次の回から続ける", async () => {
+  const { run, state, calls } = await create({ d1: undefined, r2: null });
+  assert.equal(await run(), "first");
+  assert.deepEqual(calls, ["R2 を読む", "D1", "R2 に書く"]);
+  assert.deepEqual(await state(), [NOW, String(NOW), 0]);
+  assert.equal(await run({ at: NOW + HOUR }), NOW + HOUR);
+  assert.deepEqual(await state(), [NOW + HOUR, String(NOW + HOUR), 0]);
+});
+
+test("R2 の日時だけがなければ、2 つをそろえるまで、日時を書かずに終える", async () => {
+  for (const d1 of [1, NOW - HOUR]) {
+    const { run, state, calls, file } = await create({ d1, r2: null });
+    assert.equal(await run(), NO_RECORD);
+    assert.equal(await run({ at: NOW + HOUR }), NO_RECORD);
+    assert.deepEqual(calls, ["R2 を読む", "D1", "R2 を読む", "D1"]);
+    assert.deepEqual(await state(), [d1, null, 0]);
+    file.text = String(d1);
+    assert.equal(await run({ at: NOW + 2 * HOUR }), NOW + 2 * HOUR);
+  }
+});
+
+test("health の行も R2 の日時もなければ、最初の日時を書かずに終える", async () => {
+  const { run, exec, file } = await create({ r2: null });
+  await exec("DELETE FROM health");
+  assert.equal(await run(), NO_RECORD);
+  assert.equal(file.text, null);
+});
+
+test("最初の日時を D1 に書けなければ、R2 にも書かず、次の回に書き直す", async () => {
+  const { run, state, database } = await create({ d1: undefined, r2: null });
+  const prepare: Database["prepare"] = (sql) => database.prepare(sql);
+  assert.equal(await run({ database: { prepare, batch: fail } }), "D1 の日時と比べられない: Error: 失敗");
+  assert.deepEqual(await state(), [0, null, 0]);
+  assert.equal(await run(), "first");
+});
+
+test("最初の日時を D1 にだけ書けたときは、次の回から、2 つをそろえるまで続けない", async () => {
+  const cases = [
+    ["R2 の失敗", "R2 に、今回の日時を書けない: Error: 失敗"],
+    // D1 では確定したのに、応答だけが届かない
+    ["D1 の応答の失敗", "D1 の日時と比べられない: Error: 失敗"],
+  ];
+  for (const [failure, reason] of cases) {
+    const { run, state, file, connection } = await create({ d1: undefined, r2: null });
+    const batch: Database["batch"] = async (statements) => {
+      const results = await connection.batch(statements);
+      return failure === "R2 の失敗" ? results : fail();
+    };
+    const bucket = failure === "R2 の失敗" ? { put: fail } : {};
+    assert.equal(await run({ bucket, database: { prepare: (sql) => connection.prepare(sql), batch } }), reason);
+    assert.deepEqual(await state(), [NOW, null, 0]);
+    assert.equal(await run({ at: NOW + HOUR }), NO_RECORD);
+    assert.deepEqual(await state(), [NOW, null, 0]);
+    file.text = String(NOW);
+    assert.equal(await run({ at: NOW + 2 * HOUR }), NOW + 2 * HOUR);
+  }
+});
+
+test("最初の 2 つの回が重なっても、最初の日時を書くのは 1 回だけ", async () => {
+  const { run, state, records } = await create({ d1: undefined, r2: null });
+  // 片方が R2 を読んだ直後に、もう片方が最後まで進む
+  const get: Bucket["get"] = async (key, options) => {
+    const object = await records.get(key, options);
+    assert.equal(await run({ at: NOW + 1 }), "first");
+    return object;
+  };
+  assert.equal(await run({ bucket: { get } }), NO_RECORD);
+  assert.deepEqual(await state(), [NOW + 1, String(NOW + 1), 0]);
+  assert.equal(await run({ at: NOW + HOUR }), NOW + HOUR);
 });
 
 test("R2 の日時が 1 日を超えて先なら、発行を止めず、日時も書かずに終える", async () => {
