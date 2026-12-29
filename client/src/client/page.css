@@ -180,7 +180,7 @@ svg {
   text-align: center;
 }
 
-/* 言葉の途中で折り返さないように、「、」か空白で折り返す */
+/* 言葉の途中で折り返さない。Safari は「、」でも折り返さないので、長い文には wbr を置く */
 .hint p {
   word-break: keep-all;
 }

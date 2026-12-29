@@ -459,9 +459,15 @@ pub fn view(model: Model) -> Element(Message) {
         None ->
           html.div([attribute.class("hint")], [
             html.p([], [
-              html.text("GIF、PNG、JPEG、WebP を開くか、ここにドロップしてください。"),
+              html.text("GIF、PNG、JPEG、WebP を開くか、"),
+              html.wbr([]),
+              html.text("ここにドロップしてください。"),
             ]),
-            html.p([], [html.text("開いた画像は、この端末の外に送りません。")]),
+            html.p([], [
+              html.text("開いた画像は、"),
+              html.wbr([]),
+              html.text("この端末の外に送りません。"),
+            ]),
             html.p([], [html.text("発行するときは、書き出した GIF だけを送ります。")]),
           ])
         Some(_) -> element.none()
