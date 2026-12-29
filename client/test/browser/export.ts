@@ -276,6 +276,101 @@ for (const [type, viewports] of [
       await page.close();
     });
 
+    // 本物の API は GitHub でのログインが要るので、応答だけを偽物にする
+    test("書き出した GIF を発行し、URL を出す", async () => {
+      const { page, problems } = await openPage(browser, PC, "reduce");
+      const url = `https://img.example/i/${"a".repeat(26)}.gif`;
+      const answers = [
+        { status: 200, json: { url } },
+        { status: 401, json: { error: "not-logged-in" } },
+      ];
+      const sent: string[] = [];
+      const session = Promise.withResolvers<void>();
+      await page.route("**/api/auth/session", async (route) => {
+        await session.promise;
+        return route.fulfill({ json: { is_logged_in: true } });
+      });
+      await page.route("**/api/images?*", (route) => {
+        const request = route.request();
+        const { pathname, searchParams } = new URL(request.url());
+        sent.push(
+          [request.method(), pathname, searchParams.get("phrase"), request.headers()["content-type"]].join(" "),
+        );
+        return route.fulfill(answers.shift()!);
+      });
+      await page.evaluate(() => localStorage.setItem("login", "1"));
+      await page.reload();
+      await open(page, gif);
+
+      const widths = [320, 390, 640, 641, 1440];
+      const publish = page.getByRole("button", { name: "発行する" });
+      // 文もボタンも画面の中に収まり、ボタンが 1 行に並ぶ。「ダウンロード」の場所を返す
+      const checkLayout = async (hasPublish: boolean) => {
+        const places = [];
+        for (const width of widths) {
+          await page.setViewportSize({ width, height: 844 });
+          assert.deepEqual(await measureOverflow(page), [0, 0], String(width));
+          const text = await page.locator(".notice p").boundingBox();
+          const download = await page.getByRole("link", { name: "ダウンロード" }).boundingBox();
+          assert.ok(text && download);
+          assert.ok(text.x >= 0 && text.x + text.width <= width, String(width));
+          assert.ok(download.x >= 0 && download.x + download.width <= width, String(width));
+          assert.equal(download.height, 44, String(width));
+          places.push(download);
+          assert.equal(await publish.count(), hasPublish ? 1 : 0);
+          if (!hasPublish) continue;
+          const button = await publish.boundingBox();
+          assert.ok(button);
+          assert.ok(button.x >= 0 && button.x + button.width <= download.x, String(width));
+          assert.deepEqual([button.height, button.y], [44, download.y], String(width));
+        }
+        return places;
+      };
+      // 書き出しは短い時間で終わるので、「中止」が出たときに、ページの中で場所を測る
+      const measureCancel = () =>
+        page.evaluate(
+          () =>
+            new Promise<number>((resolve) => {
+              const notice = document.querySelector(".notice")!;
+              new MutationObserver((_, observer) => {
+                const button = notice.querySelector("button");
+                if (button?.textContent !== "中止") return;
+                observer.disconnect();
+                resolve(button.getBoundingClientRect().left);
+              }).observe(notice, { characterData: true, childList: true, subtree: true });
+              document.querySelector<HTMLButtonElement>(".export")!.click();
+            }),
+        );
+
+      await page.getByRole("button", { name: "書き出す" }).click();
+      await page.getByRole("link", { name: "ダウンロード" }).waitFor();
+      // ログインの確認が書き出しの後に終わっても、「ダウンロード」の場所に「発行する」は出ない
+      const places = await checkLayout(false);
+      session.resolve();
+      await publish.waitFor();
+      assert.deepEqual(await checkLayout(true), places);
+      // 「中止」を押すのが遅れても、「発行する」には当たらない
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 844 });
+        const cancel = await measureCancel();
+        await publish.waitFor();
+        const button = await publish.boundingBox();
+        assert.ok(button && button.x + button.width <= cancel, String(width));
+      }
+      await publish.click();
+      await page.getByText(url, { exact: true }).waitFor();
+      await checkLayout(false);
+      assert.deepEqual(problems, []);
+
+      // 断られると、ブラウザもコンソールに書くので、ここからは problems を見ない
+      await page.getByRole("button", { name: "書き出す" }).click();
+      await publish.click();
+      await page.getByText("ログインの期限が切れています").waitFor();
+      await checkLayout(true);
+      assert.deepEqual(sent, Array(2).fill("POST /api/images lgtm image/gif"));
+      await page.close();
+    });
+
     test("GIF を再生し、止める", async () => {
       const { page, problems } = await openPage(browser, PC, "no-preference");
       await open(page, gif);

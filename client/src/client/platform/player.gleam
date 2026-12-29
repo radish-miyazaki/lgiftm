@@ -50,19 +50,17 @@ pub fn cancel_showing() -> Effect(message) {
   do_cancel_showing()
 }
 
-/// 出している画像に文字を載せた GIF を作り、ダウンロードできる URL と、容量（バイト）を渡す。
-/// delays は、コマの時間（1/100 秒）。URL は、次の GIF を作るまで使える
+/// 出している画像に文字を載せた GIF を作り、つなげると 1 つの GIF になる部分に分けて渡す。
+/// delays は、コマの時間（1/100 秒）
 pub fn export_gif(
   delays: List(Int),
-  on_exported on_exported: fn(String, Int) -> message,
+  on_exported on_exported: fn(List(BitArray)) -> message,
   on_failed on_failed: message,
 ) -> Effect(message) {
   use dispatch <- effect.from
-  do_export_gif(
-    delays,
-    fn(url, bytes) { dispatch(on_exported(url, bytes)) },
-    fn() { dispatch(on_failed) },
-  )
+  do_export_gif(delays, fn(parts) { dispatch(on_exported(parts)) }, fn() {
+    dispatch(on_failed)
+  })
 }
 
 pub fn cancel_exporting() -> Effect(message) {
@@ -113,7 +111,7 @@ pub fn do_cancel_showing() -> Nil
 @internal
 pub fn do_export_gif(
   delays: List(Int),
-  on_exported: fn(String, Int) -> Nil,
+  on_exported: fn(List(BitArray)) -> Nil,
   on_failed: fn() -> Nil,
 ) -> Nil
 
