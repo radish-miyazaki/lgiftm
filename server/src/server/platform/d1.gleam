@@ -24,6 +24,12 @@ pub type BatchError {
   UnexpectedRows
 }
 
+/// SQLite の真偽値は、0 か 1
+pub fn flag_decoder() -> Decoder(Bool) {
+  use value <- decode.map(decode.int)
+  value == 1
+}
+
 /// ログに書く文
 pub fn describe(error: BatchError) -> String {
   case error {
