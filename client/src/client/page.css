@@ -100,7 +100,8 @@ button:focus-visible {
   justify-self: end;
 }
 
-.account:disabled {
+.account:disabled,
+.picker:has(input:disabled) {
   color: var(--muted);
   cursor: default;
 }
