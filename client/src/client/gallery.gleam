@@ -583,7 +583,7 @@ fn view_image(
   deletion: Deletion,
   copy: Copy,
 ) -> Element(Message) {
-  let PublishedImage(id:, phrase:, published_at:, picture:) = image
+  let PublishedImage(id:, phrase: _, published_at:, picture:) = image
   let confirmation = case deletion {
     Confirming(id: target) if target == id ->
       Some(view_confirmation(image, None))
@@ -600,7 +600,7 @@ fn view_image(
   html.li([], [
     html.div([attribute.class("picture")], [
       case picture {
-        // 隣に文言があるので、読み上げでは飛ばす
+        // 隣に日時があり、文言はボタンの名前に入っているので、読み上げでは飛ばす
         Shown(url:) ->
           html.img([
             attribute.src(url),
@@ -622,8 +622,8 @@ fn view_image(
       },
     ]),
     html.div([attribute.class("about")], [
-      html.p([], [html.text(phrase.to_text(phrase))]),
-      html.p([attribute.class("meta")], [html.text(published_at)]),
+      // 文言は画像を見れば分かるので、出さない
+      html.p([attribute.class("date")], [html.text(published_at)]),
       html.div([attribute.role("status")], case copy {
         Copied(id: target) if target == id -> [text.view_detail("コピーしました")]
         NotCopied | Copying(id: _) | Copied(id: _) | FailedToCopy(id: _) -> []
