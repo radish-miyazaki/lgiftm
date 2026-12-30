@@ -12,8 +12,6 @@ const ENTRIES = new Set([
 ]);
 // 入口のほかに TypeScript を置けるフォルダ
 const FOLDERS = ["client/src/client/gif/", "client/src/client/platform/", "server/src/server/platform/"];
-// まだ移していないので、チェックしないファイル
-const NOT_MOVED = new Set(["server/src/server/gif_ffi.ts"]);
 // パッケージの中で、import してよい相手。ここにないものからは、どれも import してよい
 const ALLOWED = new Map([
   ["client/gif", ["gif"]],
@@ -52,7 +50,7 @@ function calledFunctions(source: string): string[] {
 export function checkStructure(files: string[], read: (path: string) => string): string[] {
   return files.flatMap((path) => {
     const [, name, module, extension] = /^(core|client|server)\/src\/(.+)\.(ts|gleam)$/.exec(path) ?? [];
-    if (!name || !module || NOT_MOVED.has(path)) return [];
+    if (!name || !module) return [];
     const problems: string[] = [];
     const source = read(path);
     if (extension === "ts" && !ENTRIES.has(path)) {
