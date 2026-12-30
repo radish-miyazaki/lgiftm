@@ -331,6 +331,33 @@ pub fn finishes_only_at_the_end_of_the_file_test() {
   assert gif.finish(progress, size) == Error(gif.Truncated)
 }
 
+// 続きの範囲が、コマの先頭の途中で終わる
+pub fn rejects_ranges_too_short_for_a_frame_head_test() {
+  let bytes = with_frames(small_frame())
+  let size = bit_array.byte_size(bytes)
+  let at_frame =
+    gif.Progress(..gif.start, offset: first_frame, width: 16, height: 16)
+  let assert Ok(range) = bit_array.slice(bytes, first_frame, 10)
+  assert gif.check_range(range, at_frame, size) == Error(gif.Truncated)
+}
+
+// 続きの範囲が、最後のサブブロックの途中で終わる
+pub fn rejects_ranges_too_short_for_a_sub_block_test() {
+  let head = frame_head(0, 0, 16, 16)
+  let bytes = with_frames(<<head:bits, sub_block(200):bits, 0>>)
+  let size = bit_array.byte_size(bytes)
+  let in_image =
+    gif.Progress(
+      offset: first_data,
+      width: 16,
+      height: 16,
+      frame_count: 1,
+      is_in_image: True,
+    )
+  let assert Ok(range) = bit_array.slice(bytes, first_data, 100)
+  assert gif.check_range(range, in_image, size) == Error(gif.Truncated)
+}
+
 pub fn finds_an_empty_image_at_any_split_test() {
   let table = list.repeat(<<0x2c, 0x3b, 0>>, 256) |> bit_array.concat
   let empty_frame = <<
