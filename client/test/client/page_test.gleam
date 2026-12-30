@@ -425,15 +425,23 @@ pub fn other_operations_wait_for_publishing_test() {
   assert { simulate.model(page) }.notice == Some(page.Publishing(gif:))
 }
 
-pub fn published_url_is_shown_test() {
+pub fn published_image_is_linked_test() {
   let url = "https://img.example/i/a.gif"
   let gif = exported_gif(bytes: 1, frame_count: 1)
   let page =
     start_with_exported_gif(gif)
     |> click_publish
     |> simulate.message(page.ApiPublishedGif(gif:, url:))
-  assert shows_notice(page, "公開しました: " <> url, "")
-  assert shows(page, url)
+  assert shows_notice(page, "公開しました: リンク", "")
+  let link =
+    query.tag("a")
+    |> query.and(query.text("リンク"))
+    |> query.and(query.attribute("href", url))
+    |> query.and(query.attribute("target", "_blank"))
+    |> query.and(query.attribute("aria-label", "公開した画像へのリンク"))
+  assert query.has(simulate.view(page), link)
+  // 長い URL は、画面にも読み上げにも出さない
+  assert !shows(page, url)
   assert shows(page, "ダウンロード")
   assert publish_button(page) == Error(Nil)
   // 画面が替わる前に、続けて押したとき
@@ -441,7 +449,7 @@ pub fn published_url_is_shown_test() {
   assert !is_export_disabled(page)
   assert !is_picker_disabled(page)
   let page = simulate.message(page, page.PlayerFailedToShowFrame)
-  assert shows(page, url)
+  assert query.has(simulate.view(page), link)
 }
 
 pub fn markdown_can_be_copied_after_publishing_test() {
@@ -454,7 +462,7 @@ pub fn markdown_can_be_copied_after_publishing_test() {
     |> simulate.message(page.ApiPublishedGif(gif:, url:))
   let button = query.and(query.tag("button"), query.text("Markdown\u{a0}をコピー"))
   assert query.has(simulate.view(page), button)
-  // URL から読み上げ直さないように、結果は、知らせの外に出す。結果がないときも置いておく
+  // 「公開しました」から読み上げ直さないように、結果は、知らせの外に出す。結果がないときも置いておく
   let find = fn(page, class) {
     let place = query.and(query.class(class), query.attribute("role", "status"))
     let assert Ok(place) = query.find(simulate.view(page), query.element(place))

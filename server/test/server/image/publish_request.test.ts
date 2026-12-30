@@ -329,7 +329,7 @@ test("始める前に失敗したら、枚数に数えない", async (t) => {
   await assertPublishedOnce(environment);
 });
 
-test("呼ぶ側が諦めた後に、遅れて始まった実行は、5 分たつと引き継げる", async (t) => {
+test("呼ぶ側が諦めた後に、遅れて始まった実行は、3 分たつと引き継げる", async (t) => {
   const environment = await create(t);
   const { publish, exec } = environment;
   let startLate: () => Promise<string> = LOST;
@@ -340,8 +340,8 @@ test("呼ぶ側が諦めた後に、遅れて始まった実行は、5 分たつ
   assert.equal((await publish()).status, 500);
   await startLate();
   assert.deepEqual(await publish(), { status: 409, body: { error: "running" }, isRead: false });
-  // 5 分たったことにする
-  await exec("UPDATE images SET run_started_at = run_started_at - 300");
+  // 3 分たったことにする
+  await exec("UPDATE images SET run_started_at = run_started_at - 180");
   await assertPublishedOnce(environment);
 });
 
