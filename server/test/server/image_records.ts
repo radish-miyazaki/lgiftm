@@ -20,6 +20,7 @@ import {
 } from "../../build/dev/javascript/server/server/image/publication.mjs";
 import * as record from "../../build/dev/javascript/server/server/image/record.mjs";
 import type { Database } from "../../build/dev/javascript/server/server/platform/d1.ts";
+import { listOf } from "./platform/list.ts";
 import { unwrap } from "./result.ts";
 
 // テストでは、画像の ID を a のような短い名前で書く。z を足して 26 文字にし、読むときに外す
@@ -85,5 +86,8 @@ export const startDeleting = async (
   { id, accountId, now }: { id: string; accountId: number; now: number },
 ): Promise<boolean> => unwrap(await record.start_deleting(database, toId(id), accountId, now));
 
-export const finishDeleting = async (database: Database, { id, now }: { id: string; now: number }): Promise<boolean> =>
-  unwrap(await record.finish_deleting(database, toId(id), now));
+// 消した行の数
+export const finishDeleting = async (
+  database: Database,
+  { ids, now }: { ids: string[]; now: number },
+): Promise<number> => unwrap(await record.finish_deleting(database, listOf(...ids.map(toId)), now));

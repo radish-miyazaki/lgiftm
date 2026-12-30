@@ -18,6 +18,8 @@ type Stored = { text: string; uploaded: number };
 
 // fails は、消せないキー
 function createBucket(keys: string[], fails: (key: string) => boolean) {
+  // 1 つずつ消すと失敗し、まとめて消すと、残ったまま成功を返すキー
+  const stuck = new Set<string>();
   const objects = new Map<string, Stored>(keys.map((key) => [key, { text: "GIF", uploaded: NOW - HOUR }]));
   const bucket: Bucket = {
     async get(key) {
@@ -30,9 +32,10 @@ function createBucket(keys: string[], fails: (key: string) => boolean) {
       return { etag: "", version: "1", size: text.length };
     },
     async delete(keys) {
+      if (typeof keys === "string" && stuck.has(keys)) throw new Error("このキーだけを消せない");
       for (const key of [keys].flat()) {
         if (fails(key)) throw new Error("R2 につながらない");
-        objects.delete(key);
+        if (!stuck.has(key)) objects.delete(key);
       }
     },
     async list({ prefix, limit }) {
@@ -41,7 +44,7 @@ function createBucket(keys: string[], fails: (key: string) => boolean) {
     },
     head: async () => assert.fail(),
   };
-  return { bucket, objects, keys: () => [...objects.keys()].sort() };
+  return { bucket, objects, stuck, keys: () => [...objects.keys()].sort() };
 }
 
 // 削除中、途中で止まった画像、公開中、停止中の行が 1 つずつあり、どれも 1 時間以上たっている。
@@ -116,10 +119,10 @@ test("最初の回は日時を書くだけにし、次の回に、消すべき�
   advance(HOUR);
   await run();
   assert.deepEqual(await lastRun(), [NOW + HOUR, String(NOW + HOUR)]);
-  // 途中で止まっていた画像の行は、もう一度消してから片付けるので、まだ残す
+  // 途中で止まっていた a は、削除中にするだけで、次の回に消す。検査前の画像だけは、古いので、ここで消える
   assert.deepEqual(await states(), { a: "deleting", p: "published", s: "stopped" });
-  assert.deepEqual(keys(), [[image("p")], [image("s"), LAST_RUN], []]);
-  assert.deepEqual(logs(), { errors: [], infos: ["片付けた: 消し終えた 1、途中で止まっていた 1、検査前 1"] });
+  assert.deepEqual(keys(), [[image("a"), image("p")], [image("a"), image("s"), LAST_RUN], []]);
+  assert.deepEqual(logs(), { errors: [], infos: ["片付けた: 消し終えた 1、途中で止まっていた 1、検査前 2"] });
 
   advance(HOUR);
   await run();
@@ -129,19 +132,86 @@ test("最初の回は日時を書くだけにし、次の回に、消すべき�
   assert.deepEqual(logs(), { errors: [], infos: ["片付けた: 消し終えた 1、途中で止まっていた 0、検査前 0"] });
 });
 
+// 削除中の e と、途中で止まった b を足す。画像は 3 つの bucket の全部にある
+async function addImages({ exec, buckets }: Awaited<ReturnType<typeof create>>) {
+  for (const [name, state] of [
+    ["e", "deleting"],
+    ["b", "preparing"],
+  ] as const) {
+    await exec(
+      `INSERT INTO images (id, account_id, request_key, phrase, bytes, state, state_changed_at)
+       VALUES ('${toId(name)}', 7, '${name}', 'lgtm', 10, '${state}', ${NOW - HOUR})`,
+    );
+    const { images, stopped, uploads } = buckets;
+    for (const { objects } of [images, stopped]) objects.set(image(name), { text: "GIF", uploaded: NOW });
+    // 検査前の古い画像の片付けでは消えないように、新しくする
+    uploads.objects.set(upload(name), { text: "GIF", uploaded: NOW + HOUR });
+  }
+  await exec("UPDATE usage_total SET image_count = 6, bytes = 60");
+}
+
+test("片付ける画像が 2 枚以上あっても、全部を 3 つの bucket から消してから、行を消す", async (t) => {
+  const cleanup = await create(t);
+  const { exec, run, states, keys, advance, logs } = cleanup;
+  await addImages(cleanup);
+  await run();
+  advance(HOUR);
+  await run();
+  assert.deepEqual(keys(), [
+    [image("a"), image("b"), image("p")],
+    [image("a"), image("b"), image("s"), LAST_RUN],
+    [upload("b")],
+  ]);
+  assert.deepEqual(await states(), { a: "deleting", b: "deleting", p: "published", s: "stopped" });
+  assert.deepEqual({ ...(await exec("SELECT image_count, bytes FROM usage_total"))[0] }, { image_count: 4, bytes: 40 });
+
+  advance(HOUR);
+  await run();
+  assert.deepEqual(keys(), [[image("p")], [image("s"), LAST_RUN], []]);
+  assert.deepEqual(await states(), { p: "published", s: "stopped" });
+  assert.deepEqual({ ...(await exec("SELECT image_count, bytes FROM usage_total"))[0] }, { image_count: 2, bytes: 20 });
+  assert.deepEqual(logs().errors, []);
+});
+
+test("bucket の中の 1 つのキーだけを消せないとき、その画像の行を残し、ほかの画像は片付ける", async (t) => {
+  for (const [name, label] of [
+    ["images", "公開用"],
+    ["stopped", "停止用"],
+    ["uploads", "検査前"],
+  ] as const) {
+    const cleanup = await create(t);
+    const { run, states, buckets, advance, logs } = cleanup;
+    await addImages(cleanup);
+    await run();
+    advance(HOUR);
+    const key = name === "uploads" ? upload("e") : image("e");
+    buckets[name].stuck.add(key);
+    logs();
+    await assert.rejects(run(), /片付けが終わらなかった/);
+    assert.deepEqual(await states(), { e: "deleting", a: "deleting", b: "deleting", p: "published", s: "stopped" });
+    assert.ok(buckets[name].objects.has(key));
+    assert.deepEqual(logs().errors, [`片付けられない: ${toId("e")}: ${label}: Error: このキーだけを消せない`]);
+    t.mock.restoreAll();
+  }
+});
+
 test("同じ予定の時刻でもう一度呼ばれても、D1 が戻されたとは見なさず、片付けを続ける", async (t) => {
   const { run, states, keys, lastRun, advance, logs } = await create(t);
   await run();
-  for (const [time, rest] of [
-    // 途中で止まっていた画像の行は、削除中にしてから 1 時間たつまで残す
-    [NOW, { a: "deleting", p: "published", s: "stopped" }],
-    [NOW + HOUR, { p: "published", s: "stopped" }],
+  for (const [time, rest, restKeys] of [
+    // 途中で止まっていた画像は、削除中にしてから 1 時間たつまで残す
+    [
+      NOW,
+      { a: "deleting", p: "published", s: "stopped" },
+      [[image("a"), image("p")], [image("a"), image("s"), LAST_RUN], []],
+    ],
+    [NOW + HOUR, { p: "published", s: "stopped" }, [[image("p")], [image("s"), LAST_RUN], []]],
   ] as const) {
     for (let i = 0; i < 2; i++) {
       await run();
       assert.deepEqual(await lastRun(), [time, String(time)]);
       assert.deepEqual(await states(), rest);
-      assert.deepEqual(keys(), [[image("p")], [image("s"), LAST_RUN], []]);
+      assert.deepEqual(keys(), restKeys);
     }
     advance(HOUR);
   }
@@ -180,10 +250,10 @@ test("1 つを消せなくても残りを続け、消せなかった理由をロ
   await assert.rejects(run(), /片付けが終わらなかった/);
   // 行を消すと画像を見つけられなくなるので、d の行は残す
   assert.deepEqual(await states(), { d: "deleting", a: "deleting", p: "published", s: "stopped" });
-  assert.deepEqual(keys(), [[image("d"), image("p")], [image("s"), LAST_RUN], []]);
+  assert.deepEqual(keys(), [[image("a"), image("d"), image("p")], [image("a"), image("s"), LAST_RUN], []]);
   assert.deepEqual(logs(), {
     errors: [`片付けられない: ${toId("d")}: 公開用: Error: R2 につながらない`],
-    infos: ["片付けた: 消し終えた 0、途中で止まっていた 1、検査前 1"],
+    infos: ["片付けた: 消し終えた 0、途中で止まっていた 1、検査前 2"],
   });
 
   isBroken = false;
@@ -221,5 +291,11 @@ test("検査前の bucket と公開用の bucket を取り違えても、公開�
   advance(HOUR);
   for (const { bucket } of [images, stopped]) assert.equal(await clean(bucket, NOW + HOUR), true);
   assert.deepEqual(await states(), { a: "deleting", p: "published", s: "stopped" });
-  assert.deepEqual([images.keys(), stopped.keys()], [[image("p")], [image("s"), LAST_RUN]]);
+  assert.deepEqual(
+    [images.keys(), stopped.keys()],
+    [
+      [image("a"), image("p")],
+      [image("a"), image("s"), LAST_RUN],
+    ],
+  );
 });

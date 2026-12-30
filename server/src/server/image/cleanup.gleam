@@ -25,7 +25,8 @@ const upload_seconds = 3600
 
 pub type Report {
   /// finished は行まで消した枚数、abandoned は発行の途中から削除中にした枚数。
-  /// failures はログに書く文で、画像の ID が入る。失敗した分は、次の回にやり直す
+  /// failures はログに書く文で、画像ごとの失敗には、画像の ID が入る。
+  /// 失敗した分は、次の回にやり直す
   Report(finished: Int, abandoned: Int, failures: List(String))
 }
 
@@ -73,7 +74,7 @@ pub fn run(
 }
 
 /// 削除中のまま時間のたった画像を、bucket から消し直してから、行を消す。
-/// その後で、発行の途中で止まった画像を削除中にし、bucket から消す。その行は、また時間をおいてから消す。
+/// その後で、発行の途中で止まった画像を削除中にする。その画像は、時間をおいてから、同じように片付ける。
 /// D1 の行だけを見て決めるので、先に last_run.check で、D1 が過去に戻されていないことを確かめる
 pub fn clean(
   database: Database,
@@ -82,7 +83,7 @@ pub fn clean(
 ) -> Promise(Report) {
   let now = last_run.now(checked)
   use finished <- promise.chain(finish_deleting(database, buckets, now))
-  use abandoned <- promise.map(erase_abandoned(database, buckets, checked))
+  use abandoned <- promise.map(abandon(database, checked))
   Report(
     finished: finished.count,
     abandoned: abandoned.count,
@@ -133,84 +134,79 @@ fn finish_deleting(
     limit: batch_size,
     now:,
   ))
-  use id <- each(found, "削除中の画像を探せない")
-  use erased <- promise.chain(delete.erase_all(id, from: buckets))
-  case erased {
-    // 行を消すと、残った画像を見つけられなくなるので、行を残す
-    Error(reasons) -> promise.resolve(Progress(count: 0, failures: reasons))
-    Ok(Nil) -> {
-      use finished <- promise.map(record.finish_deleting(database, id, now:))
+  let #(ids, invalid) = split(found, "削除中の画像を探せない")
+  use Erased(ids:, failures:) <- promise.chain(erase(ids, buckets))
+  let failures = list.append(invalid, failures)
+  // 行を消すと、残った画像を見つけられなくなるので、消し終えた画像の行だけを消す
+  case ids {
+    [] -> promise.resolve(Progress(count: 0, failures:))
+    ids -> {
+      use finished <- promise.map(record.finish_deleting(database, ids, now:))
       case finished {
-        Ok(True) -> Progress(count: 1, failures: [])
-        // 重なって動いた別の回が、先に消した
-        Ok(False) -> Progress(count: 0, failures: [])
-        Error(error) ->
-          Progress(count: 0, failures: [describe("行を消せたか分からない", error)])
+        // 重なって動いた別の回が先に消した行は、数に入らない
+        Ok(count) -> Progress(count:, failures:)
+        Error(error) -> {
+          let failure = describe("行を消せたか分からない", error)
+          Progress(count: 0, failures: list.append(failures, [failure]))
+        }
       }
     }
   }
 }
 
-fn erase_abandoned(
-  database: Database,
-  buckets: Buckets,
-  checked: Checked,
-) -> Promise(Progress) {
-  use abandoned <- promise.chain(record.abandon(
+fn abandon(database: Database, checked: Checked) -> Promise(Progress) {
+  use abandoned <- promise.map(record.abandon(
     database,
     limit: batch_size,
     last_run: last_run.last_run(checked),
     now: last_run.now(checked),
   ))
-  use id <- each(abandoned, "途中で止まった画像を削除中にできたか分からない")
-  use erased <- promise.map(delete.erase_all(id, from: buckets))
-  case erased {
-    Ok(Nil) -> Progress(count: 1, failures: [])
-    // 削除中にはなっているので、消せなくても数える
-    Error(reasons) -> Progress(count: 1, failures: reasons)
-  }
+  let #(ids, failures) = split(abandoned, "途中で止まった画像を削除中にできたか分からない")
+  Progress(count: list.length(ids), failures:)
 }
 
-// 1 枚ずつ順に進める。1 枚が失敗しても、残りを続ける
-fn each(
-  ids: Result(List(Result(ImageId, String)), BatchError),
+// D1 で見つけた画像の ID と、失敗の理由に分ける。failure は、D1 が失敗したときの文
+fn split(
+  found: Result(List(Result(ImageId, String)), BatchError),
   failure: String,
-  run: fn(ImageId) -> Promise(Progress),
-) -> Promise(Progress) {
-  case ids {
-    Error(error) ->
-      promise.resolve(Progress(count: 0, failures: [describe(failure, error)]))
-    Ok(ids) -> {
-      use total, id <- list.fold(
-        ids,
-        promise.resolve(Progress(count: 0, failures: [])),
-      )
-      use total <- promise.chain(total)
-      use progress <- promise.map(run_one(id, run))
-      Progress(
-        count: total.count + progress.count,
-        failures: list.append(total.failures, progress.failures),
-      )
+) -> #(List(ImageId), List(String)) {
+  case found {
+    Error(error) -> #([], [describe(failure, error)])
+    Ok(found) -> {
+      // partition は、逆の順番で返す
+      let #(ids, invalid) = result.partition(found)
+      let failures = {
+        use text <- list.map(list.reverse(invalid))
+        text <> ": 画像の ID の形が違う"
+      }
+      #(list.reverse(ids), failures)
     }
   }
 }
 
-// どの画像の失敗かが分かるように、理由の前に ID を付ける
-fn run_one(
-  id: Result(ImageId, String),
-  run: fn(ImageId) -> Promise(Progress),
-) -> Promise(Progress) {
-  case id {
-    Ok(id) -> {
-      use progress <- promise.map(run(id))
+type Erased {
+  // ids には、全部の bucket から消し終えた画像だけを入れる
+  Erased(ids: List(ImageId), failures: List(String))
+}
+
+// 1 枚ずつ順に、全部の bucket から消す。1 枚が失敗しても、残りを続ける
+fn erase(ids: List(ImageId), buckets: Buckets) -> Promise(Erased) {
+  use erased, id <- list.fold(
+    ids,
+    promise.resolve(Erased(ids: [], failures: [])),
+  )
+  use erased <- promise.chain(erased)
+  use result <- promise.map(delete.erase_all(id, from: buckets))
+  case result {
+    Ok(Nil) -> Erased(..erased, ids: [id, ..erased.ids])
+    Error(reasons) -> {
+      // どの画像の失敗かが分かるように、理由の前に ID を付ける
       let failures = {
-        use reason <- list.map(progress.failures)
+        use reason <- list.map(reasons)
         image_id.to_string(id) <> ": " <> reason
       }
-      Progress(..progress, failures:)
+      Erased(..erased, failures: list.append(erased.failures, failures))
     }
-    Error(text) ->
-      promise.resolve(Progress(count: 0, failures: [text <> ": 画像の ID の形が違う"]))
   }
 }
 

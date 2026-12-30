@@ -105,7 +105,8 @@ pub fn list(
   start_listing(bucket, prefix, limit) |> promise.map(to_result)
 }
 
-/// keys のものを、まとめて消す。なくても成功とする。1 回に 1000 個まで
+/// keys のものを、まとめて消す。なくても成功とする。1 回に 1000 個まで。
+/// 一部を消せなくても成功を返すことがあるので、後で消し直せるものだけに使う
 pub fn delete_many(
   bucket: Bucket,
   keys: List(String),
