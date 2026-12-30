@@ -2,6 +2,7 @@
 import { after } from "node:test";
 import { Miniflare } from "miniflare";
 import { backend } from "../server/backend.ts";
+import { holdStatements } from "../server/held_statements.ts";
 
 const names = Array.from({ length: 300 }, (_, index) => `DB${index}`);
 const miniflare = new Miniflare({
@@ -22,7 +23,7 @@ const unused = names.values();
 backend.connect = async () => {
   const { value } = unused.next();
   if (value === undefined) throw new Error("データベースが足りない。names を増やす");
-  return miniflare.getD1Database(value);
+  return holdStatements(await miniflare.getD1Database(value));
 };
 
 await import("../server/image/cleanup.test.ts");

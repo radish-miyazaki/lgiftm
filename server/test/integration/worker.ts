@@ -5,6 +5,7 @@ import { STAGING } from "../../../hosts.ts";
 import { hash } from "../../build/dev/javascript/server/server/platform/secret.ts";
 import { migrate } from "../server/backend.ts";
 import { start } from "../server/build_output.ts";
+import { holdStatements } from "../server/held_statements.ts";
 import { GIF, LARGE_GIF } from "../server/image/bucket.ts";
 
 const miniflare = start();
@@ -42,7 +43,8 @@ test("ログインしていないことを、D1 を読まずに返す", async ()
 
 test("GIF を発行し、公開用の bucket に置いた画像の URL を返す。一覧にも同じ URL が出る", async () => {
   const bindings = await miniflare.getBindings<{ DATABASE: D1Database; UPLOADS: R2Bucket; IMAGES: R2Bucket }>();
-  const { DATABASE: database, UPLOADS: uploads, IMAGES: images } = bindings;
+  const { UPLOADS: uploads, IMAGES: images } = bindings;
+  const database = holdStatements(bindings.DATABASE);
   await migrate(database);
   await database.batch(
     [
@@ -149,7 +151,7 @@ test("1 時間ごとの片付けが、削除中の画像と、発行の途中で
   // 2 つの組に分かれる枚数にする
   const others = ["w", "x", "y"].map((letter) => letter.repeat(26));
   const abandoned = "v".repeat(26);
-  await database.batch(
+  await holdStatements(database).batch(
     [
       ...[...others.map((id) => [id, "deleting"]), [abandoned, "preparing"]].map(
         ([id, state]) =>
