@@ -15,10 +15,12 @@ import {
   ExportedGif$ExportedGif,
   PublishError$Refused,
   PublishError$RequestFailed,
+  PublishError$RequestLimitReached,
 } from "../../build/dev/javascript/client/client/publish.mjs";
 import { Option$None, Option$Some } from "../../build/dev/javascript/gleam_stdlib/gleam/option.mjs";
 import { to_string } from "../../build/dev/javascript/lustre/lustre/element.mjs";
 import { write } from "../../src/client/gif/gif_writer.ts";
+import { LIMITED, LIMITED_HTML } from "../client/request_limit.ts";
 
 const PHONE = { width: 390, height: 844 };
 const PC = { width: 1440, height: 900 };
@@ -152,6 +154,7 @@ function createScreens(): string[] {
   const gif = (bytes: number, frames = 1) => ExportedGif$ExportedGif(new Blob(), "blob:a", bytes, frames, "a");
   const publishErrors = [
     PublishError$RequestFailed(),
+    PublishError$RequestLimitReached(),
     ...[
       publish_failure.PublishFailure$InvalidRequest(),
       publish_failure.PublishFailure$NotLoggedIn(),
@@ -194,9 +197,11 @@ function createScreens(): string[] {
       login_failure.LoginFailure$TooManyTries(),
       login_failure.LoginFailure$NotInvited(),
     ].map((failure) => screen.Notice$ReturnedWithoutLogin(failure)),
-    screen.Notice$FailedToCheckLogin(),
-    screen.Notice$FailedToStartLogin(),
-    screen.Notice$FailedToLogOut(),
+    ...[account.AccountError$RequestFailed(), account.AccountError$RequestLimitReached()].flatMap((error) => [
+      screen.Notice$FailedToCheckLogin(error),
+      screen.Notice$FailedToStartLogin(error),
+      screen.Notice$FailedToLogOut(error),
+    ]),
   ];
   // 名前が短いと、上の帯が画面からはみ出しても見つけられない
   const image = Option$Some(screen.Image$Still(`${"とても長い名前".repeat(10)} 2026-12-29.png`));
@@ -1128,6 +1133,68 @@ for (const [type, viewports] of [
         assert.deepEqual(await findBrokenLayouts(page), [], String(width));
       }
       assert.deepEqual(await findBrokenLargeLayouts(page), []);
+      await page.close();
+    });
+
+    test("1 日に使える回数を超えたら、どの操作でも、いつ使えるかを出す", async () => {
+      const { page } = await openGallery("no-preference");
+      // ログインの確認まで断らないように、確認が終わるのを待つ
+      await page.getByRole("button", { name: "ログアウト" }).waitFor();
+      let isLimited = true;
+      await page.route("**/api/**", async (route) => {
+        if (!isLimited) return route.fallback();
+        const acceptsJson = (await route.request().headerValue("accept")) === "application/json";
+        return route.fulfill({ status: 429, ...(acceptsJson ? { json: LIMITED } : { body: LIMITED_HTML }) });
+      });
+      const check = async (place: Locator, title: string) => {
+        await place.locator(".error", { hasText: title }).waitFor();
+        const lines = await place.locator("p").allTextContents();
+        const detail = "今日使える回数の上限に達しました。日本時間の 9 時を過ぎると、また使えます。";
+        assert.deepEqual(
+          lines.map((line) => line.replaceAll("\u{a0}", " ")),
+          [title, detail],
+        );
+        for (const width of [320, 390, 641, 1440]) {
+          await page.setViewportSize({ width, height: 844 });
+          assert.deepEqual(await findBrokenLayouts(page), [], `${width} ${title}`);
+          assert.deepEqual(await measureOverflow(page), [0, 0], `${width} ${title}`);
+        }
+        await page.setViewportSize(PC);
+      };
+      const notice = page.locator(".message");
+
+      await page.getByRole("button", { name: "ログアウト" }).click();
+      await check(notice, "ログアウトできませんでした");
+
+      await page.getByRole("button", { name: "公開した画像" }).click();
+      await check(page.locator('.more [role="status"]'), "公開した画像を読み込めませんでした");
+      // また使えるようになれば、そのまま続けられる
+      isLimited = false;
+      await page.getByRole("button", { name: "もう一度読み込む" }).click();
+      const rows = page.locator("dialog li");
+      await rows.nth(9).waitFor();
+      isLimited = true;
+      await rows
+        .first()
+        .getByRole("button", { name: /を削除$/ })
+        .click();
+      await page.getByRole("button", { name: /の削除を確定$/ }).click();
+      await check(page.locator('.confirmation [role="status"]'), "この画像を削除できませんでした");
+      assert.equal(await rows.count(), 10);
+      await page.getByRole("button", { name: "閉じる" }).click();
+      // 一覧が開いている間に渡したファイルは開かないので、閉じるのを待つ
+      await rows.first().waitFor({ state: "detached" });
+
+      await open(page, gif);
+      await page.getByRole("button", { name: "GIF を作成" }).click();
+      await page.getByRole("button", { name: "公開する" }).click();
+      await check(notice, "公開できませんでした");
+      await page.getByRole("button", { name: "公開する", disabled: false }).waitFor();
+
+      await page.reload();
+      await check(notice, "ログインの状態を確認できませんでした");
+      await page.getByRole("button", { name: "GitHub でログイン" }).click();
+      await check(notice, "ログインを開始できませんでした");
       await page.close();
     });
 

@@ -11,6 +11,7 @@ import {
 import { Result$Ok$0, toList } from "../../build/dev/javascript/client/gleam.mjs";
 import { dispatch, send, start_server_component } from "../../build/dev/javascript/lustre/lustre.mjs";
 import { register_callback } from "../../build/dev/javascript/lustre/lustre/server_component.mjs";
+import { limit } from "./request_limit.ts";
 
 const GITHUB = "https://github.com/login/oauth/authorize?state=a";
 const CHECK = "GET /api/auth/session";
@@ -43,7 +44,9 @@ async function start(context: TestContext, answers: Record<string, Answer>, mark
   context.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
     assert.equal(init.signal, signal);
     assert.deepEqual(timeout.calls.at(-1)?.arguments, [30_000]);
-    assert.equal(new Headers(init.headers).get("content-type"), "application/json");
+    for (const name of ["content-type", "accept"]) {
+      assert.equal(new Headers(init.headers).get(name), "application/json");
+    }
     // 同じホスト名への要求には、何も書かなければ Cookie が付く
     assert.ok(["same-origin", "include"].includes(init.credentials ?? "same-origin"));
     assert.equal(init.redirect, "error");
@@ -156,6 +159,20 @@ test("ログインを始められないか、GitHub ではない URL が返れ�
     assert.deepEqual(page.opened, []);
     assert.ok(page.shows("開始できませんでした"));
   }
+});
+
+test("1 日に使える回数を超えていたら、確認、ログイン、ログアウトのどれでも、いつ使えるかを知らせる", async (t) => {
+  const text = "今日使える回数の上限に達しました";
+  const checking = await start(t, { [CHECK]: limit, [LOGIN]: limit });
+  assert.ok(checking.shows("確認できませんでした") && checking.shows(text));
+  await checking.act(Message$UserClickedLogin());
+  assert.ok(checking.shows("開始できませんでした") && checking.shows(text));
+  assert.deepEqual(checking.opened, []);
+  const ending = await start(t, { [CHECK]: session(true), [LOGOUT]: limit });
+  await ending.act(Message$UserClickedLogout());
+  assert.ok(ending.shows("ログアウトできませんでした") && ending.shows(text));
+  // まだログインしているので、印を残す
+  assert.deepEqual([...ending.stored], ["login"]);
 });
 
 test("ログアウトは、204 のときだけ成功にし、1 秒は次のログインを押せない", async (t) => {

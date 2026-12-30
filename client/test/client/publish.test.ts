@@ -16,6 +16,7 @@ import {
 import { Result$Ok, Result$Ok$0 } from "../../build/dev/javascript/client/gleam.mjs";
 import { dispatch, send, start_server_component } from "../../build/dev/javascript/lustre/lustre.mjs";
 import { register_callback } from "../../build/dev/javascript/lustre/lustre/server_component.mjs";
+import { limit, LIMITED, LIMITED_HTML } from "./request_limit.ts";
 
 Object.assign(globalThis, { IMAGE_ORIGIN: "https://img.example" });
 const IMAGE = `https://img.example/i/${"a".repeat(26)}.gif`;
@@ -111,6 +112,7 @@ test("書き出した GIF を、番号と文言の名前を付けて送り、返
   assert.deepEqual([path, phrase, init.method], ["/api/images", "lgtm", "POST"]);
   assert.match(key, UUID);
   assert.equal(new Headers(init.headers).get("content-type"), "image/gif");
+  assert.equal(new Headers(init.headers).get("accept"), "application/json");
   assert.ok(["same-origin", "include"].includes(init.credentials ?? "same-origin"));
   assert.equal(init.redirect, "error");
   // 長さが決まっている本文なので、ブラウザが Content-Length を付ける
@@ -167,6 +169,7 @@ test("失敗した後は同じ番号で送り直し、番号が使えないと�
     [refuse("total-limit-reached", 503), true],
     [refuse("not-allowed", 403), true],
     [() => assert.fail("つながらない"), true],
+    [limit, true],
     [refuse("key-used", 409), false],
   ] as const) {
     const page = await start(t, [answer, succeed]);
@@ -204,6 +207,30 @@ test("書き出すたびに、新しい番号にする", async (t) => {
   await page.publish();
   const [first, second] = page.sent;
   assert.ok(first && second && first.key !== second.key);
+});
+
+test("1 日に使える回数を超えて断られたときだけ、いつ使えるかを知らせる", async (t) => {
+  const answer = (body: object, status = 429) => [Response.json(body, { status }), false] as const;
+  for (const [response, isLimited] of [
+    [limit(), true],
+    // 短い間に送りすぎて断られた。少し待てば使える
+    answer({ ...LIMITED, error_code: 1015, error_name: "rate_limited" }),
+    answer({ ...LIMITED, error_code: "1027" }),
+    answer({ title: LIMITED.title }),
+    answer(LIMITED, 500),
+    answer(LIMITED, 200),
+    answer({ error: "daily-limit-reached" }),
+    answer({ error: 1027 }),
+    [new Response(LIMITED_HTML, { status: 429 }), false],
+    [new Response("error code: 1027", { status: 429 }), false],
+    [new Response("1027", { status: 429 }), false],
+    [new Response(null, { status: 429 }), false],
+  ] as const) {
+    const page = await start(t, [() => response]);
+    await page.publish();
+    assert.equal(page.shows("公開できませんでした"), isLimited);
+    assert.equal(page.shows("今日使える回数の上限に達しました"), isLimited);
+  }
 });
 
 test("断られた理由の名前を読み、読めない応答は、確かめられなかったとする", async (t) => {

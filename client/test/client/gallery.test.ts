@@ -18,6 +18,7 @@ import {
 import { parse } from "../../build/dev/javascript/core/core/image_id.mjs";
 import { Result$Ok$0, Result$isOk } from "../../build/dev/javascript/prelude.mjs";
 import { to_string } from "../../build/dev/javascript/lustre/lustre/element.mjs";
+import { limit } from "./request_limit.ts";
 
 process.env["TZ"] = "Asia/Tokyo";
 Object.assign(globalThis, { IMAGE_ORIGIN: "https://img.example" });
@@ -152,6 +153,7 @@ test("読めない応答は、空の一覧とせずに、読み込めなかっ�
     [() => Response.json({ images: [row("a", { id: "../a" })], next: null }), failed],
     [() => Response.json({ images: [row("a", { published_at: "1" })], next: null }), failed],
     [() => Response.json({ error: "not-logged-in" }, { status: 401 }), "ログインの有効期限が切れています"],
+    [limit, "今日使える回数の上限に達しました"],
   ] as const) {
     const { moves, act, html } = start(t, [answer, () => Response.json({ images: [], next: null })]);
     await act(Message$UserClickedOpen());
@@ -215,6 +217,7 @@ test("確認した後に、押した画像の削除を 1 回だけ頼み、応�
     [[empty(403)], unknown, false],
     [[empty(500)], unknown, false],
     [[() => new Response("ok")], unknown, false],
+    [[limit], "今日使える回数の上限に達しました", false],
     [[() => Promise.reject(new TypeError("つながらない"))], unknown, false],
   ] as const) {
     const { requests, moves, act, html } = start(t, [

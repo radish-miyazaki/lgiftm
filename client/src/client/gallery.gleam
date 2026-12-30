@@ -82,12 +82,16 @@ pub type DeleteError {
   NotFound
   /// つながらないか、期待した応答ではない。削除できていることもある
   NotConfirmed
+  /// 1 日に使える回数を超えた。この要求は API に届いていない
+  DeleteLimitReached
 }
 
 pub type LoadError {
   NotLoggedIn
   /// つながらないか、期待した応答ではない
   RequestFailed
+  /// 1 日に使える回数を超えた
+  LoadLimitReached
 }
 
 pub type Page {
@@ -182,7 +186,8 @@ pub fn update(
       case gallery {
         Open(progress: Loaded(next: Some(_) as after), ..) as gallery ->
           reload(Open(..gallery, progress: Loading(after:)), after:)
-        Open(progress: FailedToLoad(after:, error: RequestFailed), ..) as gallery ->
+        Open(progress: FailedToLoad(after:, error: RequestFailed), ..) as gallery
+        | Open(progress: FailedToLoad(after:, error: LoadLimitReached), ..) as gallery ->
           reload(Open(..gallery, progress: Retrying(after:)), after:)
         // 別のアカウントでログインし直すと、2 人の画像が混ざるので、初めから読む
         Open(progress: FailedToLoad(after: _, error: NotLoggedIn), ..) as gallery ->
@@ -426,6 +431,7 @@ fn read_delete(answer: Answer) -> Result(DeleteResult, DeleteError) {
     Answered(status: 202, body: _) -> Ok(Accepted)
     Answered(status: 401, body: _) -> Error(LoginExpired)
     Answered(status: 404, body: _) -> Error(NotFound)
+    api.RequestLimitReached -> Error(DeleteLimitReached)
     Answered(..) | Unreachable -> Error(NotConfirmed)
   }
 }
@@ -446,6 +452,7 @@ fn read(answer: Answer) -> Result(Page, LoadError) {
       json.parse(body, page_decoder(player.reduces_motion()))
       |> result.replace_error(RequestFailed)
     Answered(status: 401, body: _) -> Error(NotLoggedIn)
+    api.RequestLimitReached -> Error(LoadLimitReached)
     Answered(..) | Unreachable -> Error(RequestFailed)
   }
 }
@@ -840,11 +847,14 @@ fn view_more_button(progress: Progress) -> Element(Message) {
   }
 }
 
+const not_loaded = "公開した画像を読み込めませんでした"
+
 fn describe_error(error: LoadError) -> Description {
   case error {
     NotLoggedIn ->
       Description("ログインの有効期限が切れています", Some("別のタブでログインしてから、「もう一度読み込む」を押してください。"))
-    RequestFailed -> Description("公開した画像を読み込めませんでした", None)
+    RequestFailed -> Description(not_loaded, None)
+    LoadLimitReached -> Description(not_loaded, Some(text.request_limit))
   }
 }
 
@@ -859,15 +869,18 @@ fn describe_result(result: DeleteResult) -> Description {
   }
 }
 
+const not_deleted = "この画像を削除できませんでした"
+
 fn describe_delete_error(error: DeleteError) -> Description {
   case error {
     LoginExpired ->
       Description("ログインの有効期限が切れています", Some("別のタブでログインしてから、もう一度「削除」を押してください。"))
     NotFound ->
       Description(
-        "この画像を削除できませんでした",
+        not_deleted,
         Some("別のアカウントでログインしているか、すでに削除されています。公開したアカウントでログインしているか、確かめてください。"),
       )
     NotConfirmed -> Description("削除できたか確認できませんでした", Some("もう一度「削除」を押してください。"))
+    DeleteLimitReached -> Description(not_deleted, Some(text.request_limit))
   }
 }
