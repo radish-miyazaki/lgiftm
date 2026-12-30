@@ -101,7 +101,7 @@ async function start(context: TestContext, answers: (() => Response | Promise<Re
 const refuse = (error: string, status: number) => () => Response.json({ error }, { status });
 const succeed = () => Response.json({ url: IMAGE });
 
-test("書き出した GIF を、番号と文言の名前を付けて送り、返された URL を出す", async (t) => {
+test("書き出した GIF を、番号と文言の名前を付けて送り、返された URL へのリンクを出す", async (t) => {
   const page = await start(t, [succeed]);
   assert.equal(page.sent.length, 0);
   await page.publish();
@@ -131,6 +131,30 @@ test("答えが来るまでは、続けて押しても 1 回だけ送り、ド�
   answer.resolve(succeed());
   await page.settle();
   assert.ok(page.shows(IMAGE));
+});
+
+test("答えを待つ間だけ、ページを離れる前に確認を出す", async (t) => {
+  // 付けたままだと、前のページに戻ったときに、ブラウザが残しておいた画面を使えないことがある
+  const isRemoved = () => (Object(globalThis).onbeforeunload ?? null) === null;
+  const asks = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    Object(globalThis).onbeforeunload?.(event);
+    return event.defaultPrevented;
+  };
+  const failure = Promise.withResolvers<Response>();
+  const success = Promise.withResolvers<Response>();
+  const page = await start(t, [() => failure.promise, () => success.promise]);
+  assert.ok(isRemoved());
+  for (const [answer, response] of [
+    [failure, refuse("failed", 500)()],
+    [success, succeed()],
+  ] as const) {
+    await page.publish();
+    assert.equal(asks(), true);
+    answer.resolve(response);
+    await page.settle();
+    assert.ok(isRemoved());
+  }
 });
 
 test("失敗した後は同じ番号で送り直し、番号が使えないときだけ新しい番号にする", async (t) => {

@@ -175,14 +175,14 @@ test("同じ番号の実行は 1 つずつ進め、3 回まで試せる", async 
   assert.equal(await start("r2"), "Running");
   await endRun(database, { id: "a", runId: "r1" });
   assert.equal(await start("r2"), "Ok");
-  // 止まったままの実行は、5 分たつと引き継げる
-  assert.equal(await start("r3", NOW + 299), "Running");
-  assert.equal(await start("r3", NOW + 300), "Ok");
+  // 止まったままの実行は、3 分たつと引き継げる
+  assert.equal(await start("r3", NOW + 179), "Running");
+  assert.equal(await start("r3", NOW + 180), "Ok");
   // 3 回目が動いている間は、使い切ったとは返さない
-  assert.equal(await start("r4", NOW + 599), "Running");
-  assert.equal(await start("r4", NOW + 600), "TooManyTries");
+  assert.equal(await start("r4", NOW + 359), "Running");
+  assert.equal(await start("r4", NOW + 360), "TooManyTries");
   // 使い切ったと返した後は、遅れた実行も公開にできない
-  assert.equal(await publish(database, { id: "a", runId: "r3", ...GIF, now: NOW + 600 }), false);
+  assert.equal(await publish(database, { id: "a", runId: "r3", ...GIF, now: NOW + 360 }), false);
   assert.equal(await state("a"), "preparing");
   assert.equal(show(await startRun(database, { id: "none", runId: "r", now: NOW })), "NotPreparing");
 });

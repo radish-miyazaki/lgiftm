@@ -24,6 +24,12 @@ pub fn listen_restored(message: message) -> Effect(message) {
   do_listen_restored(fn() { dispatch(message) })
 }
 
+/// ページを離れる前（閉じる、読み込み直す、別の URL へ移る）に、ブラウザに確認を出させるか。文はブラウザが決める
+pub fn confirm_leaving(is_needed is_needed: Bool) -> Effect(message) {
+  use _ <- effect.from
+  do_confirm_leaving(is_needed)
+}
+
 @external(javascript, "./location.ts", "takeQuery")
 @internal
 pub fn do_take_query(name: String) -> String
@@ -35,3 +41,7 @@ pub fn do_open(url: String) -> Nil
 @external(javascript, "./location.ts", "listenRestored")
 @internal
 pub fn do_listen_restored(on_restored: fn() -> Nil) -> Nil
+
+@external(javascript, "./location.ts", "confirmLeaving")
+@internal
+pub fn do_confirm_leaving(is_needed: Bool) -> Nil

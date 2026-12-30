@@ -94,7 +94,11 @@ pub fn publish(
       #("key", gif.request_key),
       #("phrase", phrase.to_name(phrase)),
     ])
-  use answer <- api.post_gif("/api/images?" <> query, gif.file)
+  use answer <- api.post_gif(
+    "/api/images?" <> query,
+    gif.file,
+    timeout_seconds: limit.publish_timeout_seconds,
+  )
   dispatch(case read(answer) {
     Ok(url) -> on_published(url)
     Error(Refused(failure: KeyUsed) as error) ->

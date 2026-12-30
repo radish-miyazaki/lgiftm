@@ -22,3 +22,7 @@ pub const min_gif_side = 16
 pub const max_gif_side = 640
 
 pub const max_gif_frames = 300
+
+/// 発行の応答を、画面が待つ秒数。遅い回線でも、5MB を送り終えられる長さ。
+/// 変えると、止まった発行をサーバーが引き継ぐまでの時間も、同じだけ変わる
+pub const publish_timeout_seconds = 120

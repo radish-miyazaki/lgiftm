@@ -272,6 +272,12 @@ svg {
   text-decoration: underline;
 }
 
+/* 押せる高さを変えずに、文の続きとして並べる。左だけ狭めて、フォーカスの枠が前の「:」に重ならないようにする */
+.message a {
+  margin: -0.5rem -0.5rem -0.5rem -0.25rem;
+  padding-left: 0.25rem;
+}
+
 .copy {
   background: var(--bar);
 }
@@ -289,7 +295,7 @@ svg {
   padding: 0.25rem 0.5rem;
 }
 
-/* 1 回押すか、ダブルクリックで、URL の全体を選べる。1 行に入らなければ、途中より先に、前で折り返す */
+/* 1 回押すか、ダブルクリックで、Markdown の全体を選べる */
 .url {
   display: inline-block;
   -webkit-user-select: all;
