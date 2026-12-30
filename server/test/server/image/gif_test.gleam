@@ -5,6 +5,7 @@ import gleam/int
 import gleam/list
 import gleam/result
 import server/image/gif
+import server/platform/gif_blocks
 
 const loop = <<0x21, 0xff, 11, "NETSCAPE2.0", 3, 1, 0, 0, 0>>
 
@@ -331,12 +332,51 @@ pub fn finishes_only_at_the_end_of_the_file_test() {
   assert gif.finish(progress, size) == Error(gif.Truncated)
 }
 
+// 800 バイトは、いちばん大きいカラーテーブルとループの指定まで。
+// 788 バイトは、いちばん大きいカラーテーブルを持つコマの、画像データの最初の 1 バイトまで
+pub fn reads_ranges_of_the_minimum_length_test() {
+  let table = list.repeat(<<0>>, 768) |> bit_array.concat
+  let bytes = <<
+    "GIF89a",
+    16:16-little,
+    16:16-little,
+    0x87,
+    0,
+    0,
+    table:bits,
+    loop:bits,
+    varied_frame(1, 0):bits,
+    trailer:bits,
+  >>
+  let size = bit_array.byte_size(bytes)
+  let assert Ok(range) = bit_array.slice(bytes, 0, 800)
+  let assert Ok(at_frame) = gif.check_range(range, gif.start, size)
+  assert at_frame
+    == gif_blocks.Progress(
+      offset: 800,
+      width: 16,
+      height: 16,
+      frame_count: 0,
+      is_in_image: False,
+    )
+  let assert Ok(range) = bit_array.slice(bytes, 800, 788)
+  assert gif.check_range(range, at_frame, size)
+    == Ok(
+      gif_blocks.Progress(
+        ..at_frame,
+        offset: 800 + 787 + 256,
+        frame_count: 1,
+        is_in_image: True,
+      ),
+    )
+}
+
 // 続きの範囲が、コマの先頭の途中で終わる
 pub fn rejects_ranges_too_short_for_a_frame_head_test() {
   let bytes = with_frames(small_frame())
   let size = bit_array.byte_size(bytes)
   let at_frame =
-    gif.Progress(..gif.start, offset: first_frame, width: 16, height: 16)
+    gif_blocks.Progress(..gif.start, offset: first_frame, width: 16, height: 16)
   let assert Ok(range) = bit_array.slice(bytes, first_frame, 10)
   assert gif.check_range(range, at_frame, size) == Error(gif.Truncated)
 }
@@ -347,7 +387,7 @@ pub fn rejects_ranges_too_short_for_a_sub_block_test() {
   let bytes = with_frames(<<head:bits, sub_block(200):bits, 0>>)
   let size = bit_array.byte_size(bytes)
   let in_image =
-    gif.Progress(
+    gif_blocks.Progress(
       offset: first_data,
       width: 16,
       height: 16,

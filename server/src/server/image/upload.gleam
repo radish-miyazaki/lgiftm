@@ -11,7 +11,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import server/delivery
-import server/image/gif.{type Gif, type GifError, type Progress, Progress}
+import server/image/gif.{type Gif, type GifError, type Progress}
 import server/image/publication.{
   type CompletionError, CompletionFailed, Deleted, PermissionLost,
   PublishingStopped, TakenOver,
@@ -23,6 +23,7 @@ import server/image/publish.{
 import server/image/record
 import server/image/step.{type Step}
 import server/platform/d1
+import server/platform/gif_blocks.{Progress}
 import server/platform/log
 import server/platform/promise.{type Promise}
 import server/platform/r2.{type Body, type Bucket, type Stored, Stored}
