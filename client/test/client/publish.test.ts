@@ -101,7 +101,7 @@ async function start(context: TestContext, answers: (() => Response | Promise<Re
 const refuse = (error: string, status: number) => () => Response.json({ error }, { status });
 const succeed = () => Response.json({ url: IMAGE });
 
-test("書き出した GIF を、番号と文言の名前を付けて送り、返された URL を出す", async (t) => {
+test("書き出した GIF を、番号と文言の名前を付けて送り、返された URL へのリンクを出す", async (t) => {
   const page = await start(t, [succeed]);
   assert.equal(page.sent.length, 0);
   await page.publish();

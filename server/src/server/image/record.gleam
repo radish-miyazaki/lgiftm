@@ -2,6 +2,7 @@
 //// 後の migration で列が増えても動くように、表を 2 つ以上使う文では、列に表の名前を付ける
 
 import core/image_id.{type ImageId}
+import core/limit
 import gleam/dynamic/decode.{type Decoder}
 import gleam/int
 import gleam/list
@@ -24,8 +25,11 @@ const puts_per_run = 2
 // 1 つの番号で、R2 に置くのを試せる回数
 const max_puts = 6
 
-// 5 分。これより前に始まった実行は、途中で止まったとみなす
-const run_seconds = 300
+// 画面が待つのをやめて接続が切れた後に、発行の要求が続く最大の秒数
+const request_extra_seconds = 30
+
+// 発行の要求が終わった後に、そこから呼ばれた実行がさらに続く最大の秒数
+const callee_extra_seconds = 30
 
 // 1 時間。削除と同時に進んでいた書き込みは、後から成立することがあるので、行はすぐには消さない
 const delete_wait_seconds = 3600
@@ -437,8 +441,11 @@ fn is_delete_due(now now: String) -> String {
   <> int.to_string(delete_wait_seconds)
 }
 
-// SQL の式。実行が、途中で止まったとみなせるか
+// SQL の式。実行が、途中で止まったとみなせるか。
+// 画面が待つのをやめた後も、まだ動いていることがあるので、続きうる秒数を全部足した時間がたつまでは待つ
 fn is_stalled(now now: String) -> String {
+  let run_seconds =
+    limit.publish_timeout_seconds + request_extra_seconds + callee_extra_seconds
   "run_started_at <= " <> now <> " - " <> int.to_string(run_seconds)
 }
 

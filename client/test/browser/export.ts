@@ -651,7 +651,7 @@ for (const [type, viewports] of [
     });
 
     // 本物の API は GitHub でのログインが要るので、応答だけを偽物にする
-    test("書き出した GIF を発行し、URL を出す", async () => {
+    test("書き出した GIF を発行し、画像へのリンクを出す", async () => {
       const { page, problems } = await openPage(browser, PC, "reduce");
       const url = `https://img-staging.lgiftm.app/i/${"a".repeat(26)}.gif`;
       const answers = [
@@ -732,34 +732,48 @@ for (const [type, viewports] of [
         assert.ok(button && button.x + button.width <= cancel, String(width));
       }
       await publish.click();
-      await page.getByText(url, { exact: true }).waitFor();
+      const link = page.getByRole("link", { name: "公開した画像へのリンク" });
+      await link.waitFor();
       await checkLayout(false);
-      // URL は同じ行に続き、狭い画面では、途中より先に、前で折り返す
-      for (const [width, isSameLine] of [
-        [320, false],
-        [390, false],
-        [1440, true],
-      ] as const) {
+      // URL は長いので出さず、狭い画面でも 1 行に収める
+      assert.equal(await page.locator(".message").innerText(), "公開しました: リンク");
+      for (const width of widths) {
         await page.setViewportSize({ width, height: 844 });
-        const [text, link] = await page.locator(".message p").evaluate((paragraph) =>
-          [paragraph.firstChild!, paragraph.querySelector(".url")!.firstChild!].map((node) => {
+        const [title, label] = await page.locator(".message p").evaluate((paragraph) =>
+          [paragraph.firstChild!, paragraph.querySelector("a")!.firstChild!].map((node) => {
             const range = document.createRange();
             range.selectNodeContents(node);
-            const { left, top, bottom } = range.getBoundingClientRect();
-            return { left, top, bottom };
+            // 「:」の後ろの空白は、位置に入れない
+            range.setEnd(node, node.textContent!.trimEnd().length);
+            const { right, left, top, bottom } = range.getBoundingClientRect();
+            return { right, left, middle: (top + bottom) / 2 };
           }),
         );
-        assert.ok(text && link);
-        if (isSameLine) assert.ok(link.left > text.left && link.top < text.bottom - 1, String(width));
-        else assert.ok(link.left === text.left && link.top >= text.bottom - 1, String(width));
+        assert.ok(title && label);
+        // 空白の幅は書体で違い、文字の大きさの半分になるものがある
+        const gap = label.left - title.right;
+        assert.ok(Math.abs(title.middle - label.middle) < 1 && gap > 0 && gap < 10, `${width}: ${gap}`);
+        const box = await link.boundingBox();
+        assert.ok(box && box.width >= 44 && box.height === 44, String(width));
+        // フォーカスの枠は、この範囲の内側に出る。1px は、書体による空白の幅の差
+        assert.ok(box.x >= title.right - 1, `${width}: ${box.x} ${title.right}`);
       }
-      // 1 回押すと、前の文や空白を入れずに、URL だけが選ばれる
-      await page.locator(".url").click();
-      assert.equal(await page.evaluate(() => String(getSelection())), url);
+      // 新しいタブで開き、編集の画面は残る
+      await page.context().route(url, (route) => route.fulfill({ contentType: "text/plain", body: "" }));
+      const [tab] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+      await tab.waitForURL(url);
+      assert.equal(await tab.evaluate(() => window.opener), null);
+      await tab.close();
       const copied = await replaceClipboard(page);
       await page.getByRole("button", { name: /^Markdown\sをコピー$/ }).press("Enter");
       await page.getByText("Markdown をコピーしました".replace(" ", "\u{a0}")).waitFor();
-      assert.deepEqual(await copied(), [`![LGTM](${url})`]);
+      const markdown = `![LGTM](${url})`;
+      assert.deepEqual(await copied(), [markdown]);
+      // コピーできないときに出す Markdown は、1 回押すと、前の文や空白を入れずに選ばれる
+      await replaceClipboard(page, false);
+      await page.getByRole("button", { name: /^Markdown\sをコピー$/ }).press("Enter");
+      await page.getByText(markdown, { exact: true }).click();
+      assert.equal(await page.evaluate(() => String(getSelection())), markdown);
       assert.deepEqual(problems, []);
 
       // 断られると、ブラウザもコンソールに書くので、ここからは problems を見ない

@@ -489,7 +489,7 @@ fn publishable_gif(notice: Notice) -> Option(ExportedGif) {
   }
 }
 
-// ボタンか URL があるか、答えを待っているので、ほかの知らせに替えないもの
+// ボタンかリンクがあるか、答えを待っているので、ほかの知らせに替えないもの
 fn is_kept(notice: Option(Notice)) -> Bool {
   case notice {
     Some(Opening(..))
@@ -593,7 +593,7 @@ pub fn view(model: Model) -> Element(Message) {
         Some(notice) -> view_notice(notice, model.account)
       },
     ),
-    // 知らせと同じ所に入れると、コピーするたびに、URL から読み上げる
+    // 知らせと同じ所に入れると、コピーするたびに、「公開しました」から読み上げる
     html.div(
       [attribute.class("copy"), attribute.role("status")],
       view_copy(model.notice),
@@ -765,7 +765,14 @@ fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
         view_message(
           [
             html.text("公開しました: "),
-            html.span([attribute.class("url")], [html.text(url)]),
+            html.a(
+              [
+                attribute.href(url),
+                attribute.target("_blank"),
+                attribute.aria_label("公開した画像へのリンク"),
+              ],
+              [html.text("リンク")],
+            ),
           ],
           None,
         ),
