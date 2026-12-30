@@ -1,5 +1,6 @@
 import client/account.{
-  Checking, JustLoggedOut, LoggedIn, LoggedOut, LoggingIn, LoggingOut, Unchecked,
+  Checking, JustLoggedOut, LoggedIn, LoggedOut, LoggingIn, LoggingOut,
+  Rechecking, Unchecked,
 }
 import client/gallery.{
   type Deletion, type Gallery, type PublishedImage, Accepted, ApiAnsweredDelete,
@@ -56,6 +57,7 @@ pub fn button_is_shown_only_when_logged_in_test() {
   use #(account, expected) <- list.each([
     #(LoggedIn, True),
     #(Checking, False),
+    #(Rechecking, False),
     #(Unchecked, False),
     #(LoggedOut, False),
     #(LoggingIn, False),
@@ -354,7 +356,7 @@ pub fn other_operations_continue_behind_gallery_test() {
   let model =
     page.Model(
       image: Some(page.Still(name: "a.png")),
-      notice: Some(page.Publishing),
+      notice: Some(page.Exporting),
       account: LoggedIn,
       gallery: closed,
     )

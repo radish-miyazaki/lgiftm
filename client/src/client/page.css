@@ -99,7 +99,7 @@ button:focus-visible {
   outline-offset: -2px;
 }
 
-.account:disabled,
+button[aria-disabled="true"],
 .picker:has(input:disabled) {
   color: var(--muted);
   cursor: default;
@@ -142,12 +142,18 @@ header .name {
   outline-offset: 2px;
 }
 
-.export:disabled,
-.publish:disabled,
+.export[aria-disabled="true"],
+.publish[aria-disabled="true"],
 .delete[aria-disabled="true"] {
-  color: var(--muted);
   background: var(--line);
-  cursor: default;
+}
+
+/* 色を置き換える設定では、disabled でないボタンは、押せるものと同じ色になる */
+@media (forced-colors: active) {
+  button[aria-disabled="true"],
+  .picker:has(input:disabled) {
+    color: GrayText;
+  }
 }
 
 /* 狭い画面では、ファイル名を出さずに、ボタンを 1 行に並べる */
@@ -406,11 +412,6 @@ li {
 
 .link {
   text-decoration: underline;
-}
-
-.link[aria-disabled="true"] {
-  color: var(--muted);
-  cursor: default;
 }
 
 /* 上にそろえる。確認を開いて「削除」が消えたときに、「コピー」が同じ所に下がると、続けて押される */

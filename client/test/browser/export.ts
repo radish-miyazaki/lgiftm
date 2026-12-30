@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { type Browser, type BrowserType, chromium, firefox, type Locator, type Page, webkit } from "playwright-core";
 import { start } from "../../../server/test/server/build_output.ts";
 import * as login_failure from "../../build/dev/javascript/core/core/login_failure.mjs";
@@ -121,6 +122,28 @@ const measureOverflow = (page: Page) =>
     document.documentElement.scrollHeight - innerHeight,
   ]);
 
+// 読み込み直した後の Web Worker への要求を見張る。書き出しを頼んだ回数を data-exports に入れ、
+// data-held があれば、返事が来ないように、要求を渡さない
+async function watchWorker(page: Page) {
+  await page.addInitScript(() => {
+    const { postMessage } = Worker.prototype;
+    Worker.prototype.postMessage = function (this: Worker, message: unknown) {
+      const { dataset } = document.documentElement;
+      if (Object(message).kind === "export") dataset["exports"] = String(Number(dataset["exports"] ?? 0) + 1);
+      if (dataset["held"] === undefined) postMessage.call(this, message);
+    };
+  });
+  await page.reload();
+}
+
+// 離さずに何度も押すと、キーの自動の繰り返しになる。ログアウトの後に、ログインを押せるようになるまでの 1 秒より長く続ける
+async function hold(page: Page, key: "Enter" | "Space") {
+  for (const end = performance.now() + 1_500; performance.now() < end; await wait(30)) {
+    await page.keyboard.down(key);
+  }
+  await page.keyboard.up(key);
+}
+
 const open = (page: Page, file: File) => page.getByLabel("画像を選択").setInputFiles(file);
 
 // 全部の知らせと、ログインの状態ごとの画面の HTML
@@ -158,7 +181,7 @@ function createScreens(): string[] {
     screen.Notice$Exporting(),
     ...[gif(1), gif(5_000_001), gif(1, 301)].map((exported) => screen.Notice$Exported(exported)),
     screen.Notice$FailedToExport(),
-    screen.Notice$Publishing(),
+    screen.Notice$Publishing(gif(1)),
     ...publishErrors.map((error) => screen.Notice$FailedToPublish(gif(1), error)),
     ...[screen.Copy$NotCopied(), screen.Copy$Copied(), screen.Copy$FailedToCopy()].map((copy) =>
       screen.Notice$Published(gif(1), `https://img-staging.lgiftm.app/i/${"a".repeat(26)}.gif`, copy),
@@ -475,6 +498,150 @@ for (const [type, viewports] of [
       }
       assert.deepEqual(await findBrokenLargeLayouts(page, screens), []);
       assert.deepEqual(problems, []);
+      await page.close();
+    });
+
+    test("押した後の、押せない間も、フォーカスが外れず、もう一度押しても何も起きない", async () => {
+      const { page } = await openPage(browser, PC, "reduce");
+      const sent: string[] = [];
+      let answer = Promise.withResolvers<void>();
+      await page.route(/\/api\//, async (route) => {
+        const request = `${route.request().method()} ${new URL(route.request().url()).pathname}`;
+        if (request === "GET /api/auth/session") return route.fulfill({ json: { is_logged_in: true } });
+        sent.push(request);
+        await answer.promise;
+        if (request === "POST /api/auth/logout") return route.fulfill({ status: 204 });
+        if (request === "POST /api/auth/login") return route.fulfill({ status: 500 });
+        return route.fulfill({ json: { url: `https://img-staging.lgiftm.app/i/${"a".repeat(26)}.gif` } });
+      });
+      // フォーカスのあるボタンの、名前と、押せるか
+      const readFocused = () =>
+        page.evaluate(() => {
+          const button = document.activeElement;
+          return [button?.textContent, button?.getAttribute("aria-disabled") !== "true"];
+        });
+      const waitForAnswer = async (request: string, label: string) => {
+        await page.getByRole("button", { name: label, disabled: true }).waitFor();
+        await page.keyboard.press("Enter");
+        assert.deepEqual(await readFocused(), [label, false]);
+        assert.deepEqual(sent.splice(0), [request]);
+        answer.resolve();
+        answer = Promise.withResolvers();
+      };
+      await page.evaluate(() => localStorage.setItem("login", "1"));
+      await page.reload();
+
+      await page.getByRole("button", { name: "ログアウト" }).press("Enter");
+      await waitForAnswer("POST /api/auth/logout", "ログアウト");
+      // 同じ所のボタンが「GitHub でログイン」に替わり、少したつと押せる
+      const login = page.getByRole("button", { name: "GitHub でログイン" });
+      await login.waitFor();
+      assert.equal((await readFocused())[0], "GitHub でログイン");
+      await page.getByRole("button", { name: "GitHub でログイン", disabled: false }).waitFor();
+      await page.keyboard.press("Enter");
+      await waitForAnswer("POST /api/auth/login", "GitHub でログイン");
+      await page.getByText("ログインを開始できませんでした").waitFor();
+      assert.deepEqual(await readFocused(), ["GitHub でログイン", true]);
+
+      await page.evaluate(() => localStorage.setItem("login", "1"));
+      await page.reload();
+      await open(page, gif);
+      await page.getByRole("button", { name: "GIF を作成" }).press("Enter");
+      await page.getByRole("link", { name: "ダウンロード" }).waitFor();
+      assert.deepEqual(await readFocused(), ["GIF を作成", true]);
+      await page.getByRole("button", { name: "公開する" }).press("Enter");
+      await waitForAnswer("POST /api/images", "公開する");
+      await page.getByText("公開しました").waitFor();
+      // 同じ所のボタンが、次に使うものに替わる
+      assert.deepEqual(await readFocused(), ["Markdown をコピー".replace(" ", "\u{a0}"), true]);
+      // 遅れて届いた要求もない
+      assert.deepEqual(sent, []);
+      await page.close();
+    });
+
+    test("キーを押し続けても、1 回だけ押したことにする", async () => {
+      const { page } = await openPage(browser, PC, "reduce");
+      await watchWorker(page);
+      const sent: string[] = [];
+      const statuses: number[] = [];
+      await page.route(/\/api\//, (route) => {
+        const request = `${route.request().method()} ${new URL(route.request().url()).pathname}`;
+        if (request === "GET /api/auth/session") return route.fulfill({ json: { is_logged_in: true } });
+        sent.push(request);
+        const status = statuses.shift() ?? 500;
+        if (status === 204) return route.fulfill({ status });
+        return route.fulfill({ status, json: { url: `https://img-staging.lgiftm.app/i/${"a".repeat(26)}.gif` } });
+      });
+      const holdOn = async (label: string, ...answers: number[]) => {
+        statuses.push(...answers);
+        await page.getByRole("button", { name: label, disabled: false }).focus();
+        await hold(page, "Enter");
+        return sent.splice(0);
+      };
+      await page.evaluate(() => localStorage.setItem("login", "1"));
+      await page.reload();
+      assert.deepEqual(await holdOn("ログアウト", 500), ["POST /api/auth/logout"]);
+      // Space は、離したときに 1 回だけ押したことになる
+      await page.getByRole("button", { name: "ログアウト" }).focus();
+      const answered = page.waitForResponse("**/api/auth/logout");
+      await hold(page, "Space");
+      await answered;
+      await page.getByRole("button", { name: "ログアウト", disabled: false }).waitFor();
+      assert.deepEqual(sent.splice(0), ["POST /api/auth/logout"]);
+      // 1 秒たつと、同じ所の「GitHub でログイン」を押せるようになる
+      assert.deepEqual(await holdOn("ログアウト", 204), ["POST /api/auth/logout"]);
+      assert.deepEqual(await holdOn("GitHub でログイン", 500), ["POST /api/auth/login"]);
+
+      await page.evaluate(() => localStorage.setItem("login", "1"));
+      await page.reload();
+      const readCopied = await replaceClipboard(page);
+      await open(page, gif);
+      await holdOn("GIF を作成");
+      await page.getByRole("link", { name: "ダウンロード" }).waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.dataset["exports"]), "1");
+      assert.deepEqual(await holdOn("公開する", 500), ["POST /api/images"]);
+      // 同じ所のボタンが、「Markdown をコピー」に替わる
+      assert.deepEqual(await holdOn("公開する", 200), ["POST /api/images"]);
+      await page.getByText("公開しました").waitFor();
+      assert.deepEqual(await readCopied(), []);
+      await page.close();
+    });
+
+    test("中止すると、始めるときに押したものへフォーカスが移り、ほかの所にあれば動かない", async () => {
+      const { page } = await openPage(browser, PC, "reduce");
+      await watchWorker(page);
+      let choosers = 0;
+      page.on("filechooser", () => choosers++);
+      await open(page, gif);
+      const exportButton = page.getByRole("button", { name: "GIF を作成" });
+      await exportButton.waitFor();
+      await page.evaluate(() => (document.documentElement.dataset["held"] = ""));
+      const cancelButton = page.getByRole("button", { name: "中止" });
+      const readFocused = async () => {
+        await cancelButton.waitFor({ state: "detached" });
+        // フォーカスを移すのは、画面を替えた後、描く前
+        return page.evaluate(
+          () => new Promise((resolve) => requestAnimationFrame(() => resolve(document.activeElement?.id))),
+        );
+      };
+      for (const [start, target, other] of [
+        [() => exportButton.press("Enter"), "export", "picker"],
+        [() => open(page, gif), "picker", "export"],
+      ] as const) {
+        await start();
+        await cancelButton.focus();
+        // 押し続けても、移った先を押さない
+        await hold(page, "Enter");
+        assert.equal(await readFocused(), target);
+
+        await start();
+        await cancelButton.evaluate((button: HTMLElement, id) => {
+          document.getElementById(id)?.focus();
+          button.click();
+        }, other);
+        assert.equal(await readFocused(), other);
+      }
+      assert.equal(choosers, 0);
       await page.close();
     });
 

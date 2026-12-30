@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Request, Response } from "../../build/dev/javascript/client/client/platform/player.ts";
+import { Account$Checking } from "../../build/dev/javascript/client/client/account.mjs";
 import {
+  closed,
   Message$BrowserClosedDialog,
   Message$UserClickedOpen,
 } from "../../build/dev/javascript/client/client/gallery.mjs";
@@ -20,10 +22,13 @@ import {
   Message$UserClickedLogout,
   Message$UserClickedPlay,
   type Message$,
+  Model$Model,
+  update,
 } from "../../build/dev/javascript/client/client/page.mjs";
 import { ExportedGif$ExportedGif } from "../../build/dev/javascript/client/client/publish.mjs";
 import { max_file_bytes } from "../../build/dev/javascript/client/client/source.mjs";
 import { Result$Ok, Result$Ok$0 } from "../../build/dev/javascript/client/gleam.mjs";
+import { Option$None } from "../../build/dev/javascript/gleam_stdlib/gleam/option.mjs";
 import { dispatch, send, start_server_component } from "../../build/dev/javascript/lustre/lustre.mjs";
 import { register_callback } from "../../build/dev/javascript/lustre/lustre/server_component.mjs";
 
@@ -79,6 +84,9 @@ const context = {
   },
 };
 const urls: string[] = [];
+const body = {};
+// フォーカスのある要素。要素が消えると、ブラウザは body に移す
+let activeElement: object = body;
 
 async function advance(milliseconds: number) {
   time += milliseconds;
@@ -94,6 +102,15 @@ Object.assign(globalThis, {
   document: {
     addEventListener: (name: string, listener: (event: object) => void) => listeners.set(name, listener),
     querySelector: () => ({ getContext: () => context }),
+    body,
+    get activeElement() {
+      return activeElement;
+    },
+    getElementById: (id: string) => ({
+      focus() {
+        activeElement = { id };
+      },
+    }),
   },
   // 「戻る」で戻ったときの動きは、account.test.ts で確かめる
   addEventListener() {},
@@ -195,6 +212,33 @@ test("Web Worker が画像を断ると、その理由を出す", async () => {
     assert.match(lastUpdate(), expected);
     assert.equal(worker.isTerminated, true);
   }
+});
+
+test("中止のボタンが消えたら、始めるときに押したものへフォーカスを移し、ほかの所にあれば動かさない", () => {
+  const model = Model$Model(Option$None(), Option$None(), Account$Checking(), closed);
+  const cancel = (message: Message$, focused: object) => {
+    activeElement = focused;
+    const { before_paint } = Object(update(model, message)[1]);
+    for (const run of before_paint) run({ dispatch: assert.fail, root: () => undefined });
+    return activeElement;
+  };
+  const other = { id: "other" };
+  for (const [message, id] of [
+    [Message$UserCancelledOpening(), "picker"],
+    [Message$UserCancelledExporting(), "export"],
+  ] as const) {
+    assert.deepEqual(cancel(message, body), { id });
+    assert.equal(cancel(message, other), other);
+  }
+});
+
+test("Enter を押し続けたときの、キーの自動の繰り返しを止める", async () => {
+  await start();
+  let prevented = 0;
+  for (const repeat of [false, true]) {
+    listeners.get("keydown")!({ key: "Enter", repeat, preventDefault: () => prevented++ });
+  }
+  assert.equal(prevented, 1);
 });
 
 test("ログアウトの答えを待つ間にドロップした画像は、開かない", async () => {

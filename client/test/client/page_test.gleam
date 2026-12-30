@@ -1,6 +1,6 @@
 import client/account.{
   Checking, JustLoggedOut, LoggedIn, LoggedOut, LoggingIn, LoggingOut,
-  RequestFailed, Unchecked,
+  Rechecking, RequestFailed, Unchecked,
 }
 import client/gallery
 import client/page
@@ -95,15 +95,28 @@ fn has_button(page: Page, label: String) -> Bool {
   }
 }
 
-fn is_disabled(page: Page) -> Bool {
-  has_disabled(page, query.class("export"))
+fn is_export_disabled(page: Page) -> Bool {
+  is_button_disabled(page, query.class("export"))
 }
 
-fn has_disabled(page: Page, selector: query.Selector) -> Bool {
+fn is_button_disabled(page: Page, selector: query.Selector) -> Bool {
   query.has(
     simulate.view(page),
-    query.and(selector, query.attribute("disabled", "")),
+    query.and(selector, query.attribute("aria-disabled", "true")),
   )
+}
+
+fn is_picker_disabled(page: Page) -> Bool {
+  query.has(
+    simulate.view(page),
+    query.and(query.tag("input"), query.attribute("disabled", "")),
+  )
+}
+
+/// 押せないときに押しても、画面を変えず、何も頼まないか
+fn ignores(page: Page, message: page.Message) -> Bool {
+  let model = simulate.model(page)
+  page.update(model, message) == #(model, effect.none())
 }
 
 pub fn hint_is_shown_until_image_is_opened_test() {
@@ -291,7 +304,8 @@ pub fn image_is_exported_test() {
   assert shows(page, export)
   let page = simulate.click(page, on: query.element(query.class("export")))
   assert { simulate.model(page) }.notice == Some(page.Exporting)
-  assert is_disabled(page)
+  assert is_export_disabled(page)
+  assert ignores(page, page.UserClickedExport)
   assert shows_notice(page, "GIF\u{a0}を作成しています", "")
 
   let exported =
@@ -307,7 +321,7 @@ pub fn image_is_exported_test() {
       query.attribute("download", "lgtm.gif"),
     ),
   )
-  assert !is_disabled(exported)
+  assert !is_export_disabled(exported)
 
   let failed = simulate.message(page, page.PlayerFailedToExport)
   assert { simulate.model(failed) }.notice == Some(page.FailedToExport)
@@ -344,7 +358,7 @@ pub fn export_notice_remains_when_frame_is_not_shown_test() {
 fn publish_button(page: Page) -> Result(Bool, Nil) {
   let selector = query.class("publish")
   case query.has(simulate.view(page), selector) {
-    True -> Ok(!has_disabled(page, selector))
+    True -> Ok(!is_button_disabled(page, selector))
     False -> Error(Nil)
   }
 }
@@ -382,26 +396,33 @@ pub fn publish_button_is_disabled_when_gif_exceeds_limit_test() {
   let title = "GIF\u{a0}を作成しました（" <> size <> "\u{a0}MB）"
   assert shows_notice(page, title, reason)
   assert publish_button(page) == Ok(reason == "")
+  assert ignores(page, page.UserClickedPublish) == { reason != "" }
   assert shows(page, "ダウンロード")
+}
+
+/// 中止した後に、フォーカスを移す先
+pub fn elements_focused_after_cancelling_have_id_test() {
+  let view = start() |> open([], False) |> simulate.view
+  assert query.has(view, query.and(query.tag("input"), query.id("picker")))
+  assert query.has(view, query.and(query.class("export"), query.id("export")))
 }
 
 pub fn other_operations_wait_for_publishing_test() {
   let gif = exported_gif(bytes: 1, frame_count: 1)
   let page = start_with_exported_gif(gif) |> click_publish
-  let model = simulate.model(page)
-  assert model.notice == Some(page.Publishing)
+  assert { simulate.model(page) }.notice == Some(page.Publishing(gif:))
   assert shows_notice(page, "公開しています", "このページを閉じないでください。")
-  assert publish_button(page) == Error(Nil)
-  assert is_disabled(page)
-  assert has_disabled(page, query.tag("input"))
-  // 画面が替わる前に、続けて押したとき
-  assert page.update(model, page.UserClickedPublish) == #(model, effect.none())
-  assert page.update(model, page.UserClickedExport) == #(model, effect.none())
+  assert publish_button(page) == Ok(False)
+  assert shows(page, "ダウンロード")
+  assert is_export_disabled(page)
+  assert is_picker_disabled(page)
+  assert ignores(page, page.UserClickedPublish)
+  assert ignores(page, page.UserClickedExport)
   // 再生は、待つ間もできる
   let page = simulate.click(page, on: button(play))
   assert has_button(page, stop)
   let page = simulate.message(page, page.PlayerFailedToShowFrame)
-  assert { simulate.model(page) }.notice == Some(page.Publishing)
+  assert { simulate.model(page) }.notice == Some(page.Publishing(gif:))
 }
 
 pub fn published_url_is_shown_test() {
@@ -416,10 +437,9 @@ pub fn published_url_is_shown_test() {
   assert shows(page, "ダウンロード")
   assert publish_button(page) == Error(Nil)
   // 画面が替わる前に、続けて押したとき
-  let model = simulate.model(page)
-  assert page.update(model, page.UserClickedPublish) == #(model, effect.none())
-  assert !is_disabled(page)
-  assert !has_disabled(page, query.tag("input"))
+  assert ignores(page, page.UserClickedPublish)
+  assert !is_export_disabled(page)
+  assert !is_picker_disabled(page)
   let page = simulate.message(page, page.PlayerFailedToShowFrame)
   assert shows(page, url)
 }
@@ -530,12 +550,16 @@ pub fn publish_failure_is_shown_test() {
   assert shows_error(page, title, detail)
   assert shows(page, "ダウンロード")
   assert publish_button(page) == Ok(can_retry)
-  assert !is_disabled(page)
+  assert !is_export_disabled(page)
   // 次に送る GIF に替わっている
   assert { simulate.model(page) }.notice
     == Some(page.FailedToPublish(gif: next, error:))
-  let #(model, _) = page.update(simulate.model(page), page.UserClickedPublish)
-  assert model.notice == Some(page.Publishing)
+  assert ignores(page, page.UserClickedPublish) == !can_retry
+  let next_notice = case can_retry {
+    True -> page.Publishing(gif: next)
+    False -> page.FailedToPublish(gif: next, error:)
+  }
+  assert { simulate.model(click_publish(page)) }.notice == Some(next_notice)
 }
 
 // 「ダウンロード」の場所が変わらないように、左に足す
@@ -552,11 +576,7 @@ fn account_button(page: Page) -> Result(#(String, Bool), Nil) {
   let button =
     query.and(query.class("account"), query.text(label)) |> query.element
   case query.find(simulate.view(page), button) {
-    Ok(_) -> {
-      let disabled =
-        query.and(query.class("account"), query.attribute("disabled", ""))
-      Ok(#(label, query.has(simulate.view(page), disabled)))
-    }
+    Ok(_) -> Ok(#(label, is_button_disabled(page, query.class("account"))))
     Error(_) -> Error(Nil)
   }
 }
@@ -614,7 +634,10 @@ pub fn account_button_is_disabled_while_opening_test() {
       page.update,
       page.view,
     )
-  assert account_button(simulate.start(app, Nil)) == Ok(#(label, True))
+  let page = simulate.start(app, Nil)
+  assert account_button(page) == Ok(#(label, True))
+  assert ignores(page, page.UserClickedLogin)
+  assert ignores(page, page.UserClickedLogout)
 }
 
 pub fn login_starts_once_test() {
@@ -624,6 +647,7 @@ pub fn login_starts_once_test() {
     |> simulate.message(page.ApiCheckedAccount(Ok(False)))
     |> click_account
   assert account_button(page) == Ok(#("GitHub でログイン", True))
+  assert ignores(page, page.UserClickedLogin)
   assert simulate.model(page)
     == page.Model(
       image: None,
@@ -638,9 +662,13 @@ pub fn login_starts_once_test() {
   assert account_button(opened) == Ok(#("GitHub でログイン", True))
   let stayed = simulate.message(opened, page.BrowserStayedOnPage)
   assert account_button(stayed) == Ok(#("GitHub でログイン", False))
-  // 「戻る」で戻ると、確かめ直す
+  // 「戻る」で戻ると、押せないボタンを残したまま、確かめ直す
   let restored = simulate.message(opened, page.BrowserRestoredPage)
-  assert { simulate.model(restored) }.account == Checking
+  assert { simulate.model(restored) }.account == Rechecking
+  assert account_button(restored) == Ok(#("GitHub でログイン", True))
+  assert ignores(restored, page.UserClickedLogin)
+  let checked = simulate.message(restored, page.ApiCheckedAccount(Ok(True)))
+  assert account_button(checked) == Ok(#("ログアウト", False))
 
   let failed =
     simulate.message(page, page.ApiStartedLogin(Error(RequestFailed)))
@@ -651,6 +679,7 @@ pub fn login_starts_once_test() {
 pub fn late_message_keeps_account_test() {
   use account <- list.each([
     Checking,
+    Rechecking,
     Unchecked,
     LoggedOut,
     LoggedIn,
@@ -686,7 +715,6 @@ pub fn login_stops_when_image_is_opened_test() {
 }
 
 pub fn picker_is_disabled_while_logging_out_test() {
-  let is_picker_disabled = has_disabled(_, query.tag("input"))
   let page = start() |> simulate.message(page.ApiCheckedAccount(Ok(True)))
   assert !is_picker_disabled(page)
   let ending = click_account(page)
@@ -703,6 +731,7 @@ pub fn logout_test() {
     |> simulate.message(page.PlayerFailedToOpen("b.svg", open_error.Unsupported))
     |> click_account
   assert account_button(page) == Ok(#("ログアウト", True))
+  assert ignores(page, page.UserClickedLogout)
   assert simulate.model(page)
     == page.Model(
       image: None,
@@ -714,6 +743,7 @@ pub fn logout_test() {
   // 続けて押しても、ログインを始めない
   let ended = simulate.message(page, page.ApiEndedSession(Ok(Nil)))
   assert account_button(ended) == Ok(#("GitHub でログイン", True))
+  assert ignores(ended, page.UserClickedLogin)
   let ready = simulate.message(ended, page.LogoutPauseEnded)
   assert account_button(ready) == Ok(#("GitHub でログイン", False))
 
@@ -739,7 +769,7 @@ pub fn account_failure_keeps_other_operation_test() {
     page.Opening(name: "a.gif"),
     page.Exporting,
     page.Exported(gif: exported_gif(bytes: 1, frame_count: 1)),
-    page.Publishing,
+    page.Publishing(gif: exported_gif(bytes: 1, frame_count: 1)),
     page.FailedToPublish(
       gif: exported_gif(bytes: 1, frame_count: 1),
       error: publish.RequestFailed,

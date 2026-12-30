@@ -2,11 +2,13 @@
 
 import client/account.{
   type Account, type AccountError, Checking, JustLoggedOut, LoggedIn, LoggedOut,
-  LoggingIn, LoggingOut, RequestFailed, Unchecked,
+  LoggingIn, LoggingOut, Rechecking, RequestFailed, Unchecked,
 }
 import client/gallery.{type Gallery}
 import client/image_link
 import client/platform/clipboard
+import client/platform/focus
+import client/platform/keyboard
 import client/platform/location
 import client/platform/open_error.{type OpenError}
 import client/platform/player.{type PickedFile}
@@ -59,7 +61,7 @@ pub type Notice {
   Exporting
   Exported(gif: ExportedGif)
   FailedToExport
-  Publishing
+  Publishing(gif: ExportedGif)
   FailedToPublish(gif: ExportedGif, error: PublishError)
   /// url は、発行した画像の URL
   Published(gif: ExportedGif, url: String, copy: Copy)
@@ -119,11 +121,16 @@ const logout_pause = 1000
 // GitHub の URL を開いてから、移るのが取り消されたとみなすまでのミリ秒
 const leaving_limit = 10_000
 
+const picker_id = "picker"
+
+const export_id = "export"
+
 fn init(_: Nil) -> #(Model, Effect(Message)) {
   #(
     Model(image: None, notice: None, account: Checking, gallery: gallery.closed),
     effect.batch([
       player.listen(UserPickedFile),
+      keyboard.ignore_repeated_enter(),
       location.take_query("login", UserOpenedPage),
       location.listen_restored(BrowserRestoredPage),
       account.check(ApiCheckedAccount),
@@ -155,10 +162,14 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
       let notice = option.or(model.notice, Some(FailedToCheckLogin))
       #(Model(..model, notice:, account: Unchecked), effect.none())
     }
-    UserClickedLogin -> #(
-      Model(..model, notice: None, account: LoggingIn),
-      account.start_login(ApiStartedLogin),
-    )
+    UserClickedLogin ->
+      case can_log_in(model) {
+        True -> #(
+          Model(..model, notice: None, account: LoggingIn),
+          account.start_login(ApiStartedLogin),
+        )
+        False -> #(model, effect.none())
+      }
     ApiStartedLogin(started) if model.account == LoggingIn -> {
       let logged_out = Model(..model, account: LoggedOut)
       case model.image != None || is_kept(model.notice), started {
@@ -185,14 +196,18 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
     )
     // GitHub でログインしてから戻ったかもしれないので、確かめ直す
     BrowserRestoredPage if model.account == LoggingIn -> #(
-      Model(..model, account: Checking),
+      Model(..model, account: Rechecking),
       account.check(ApiCheckedAccount),
     )
     BrowserRestoredPage -> #(model, effect.none())
-    UserClickedLogout -> #(
-      Model(..model, notice: None, account: LoggingOut),
-      account.log_out(ApiEndedSession),
-    )
+    UserClickedLogout ->
+      case can_log_out(model) {
+        True -> #(
+          Model(..model, notice: None, account: LoggingOut),
+          account.log_out(ApiEndedSession),
+        )
+        False -> #(model, effect.none())
+      }
     ApiEndedSession(Ok(Nil)) -> #(
       Model(..model, account: JustLoggedOut),
       timer.wait(logout_pause, LogoutPauseEnded),
@@ -244,7 +259,7 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
     )
     UserCancelledOpening -> #(
       Model(..model, notice: None),
-      player.cancel_opening(),
+      effect.batch([player.cancel_opening(), focus.restore(to: picker_id)]),
     )
     UserClickedPlay ->
       case model.image {
@@ -284,9 +299,9 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
       #(notify(Model(..model, image:), FailedToPlay), effect.none())
     }
     UserClickedExport ->
-      case model.image, is_publishing(model) {
+      case model.image, can_export(model) {
         // 知らせは 1 つしか出せないので、開いている途中のほかの画像はやめる
-        Some(image), False -> #(
+        Some(image), True -> #(
           Model(..model, notice: Some(Exporting)),
           effect.batch([
             player.cancel_opening(),
@@ -297,11 +312,11 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
             ),
           ]),
         )
-        Some(_), True | None, _ -> #(model, effect.none())
+        Some(_), False | None, _ -> #(model, effect.none())
       }
     UserCancelledExporting -> #(
       Model(..model, notice: None),
-      player.cancel_exporting(),
+      effect.batch([player.cancel_exporting(), focus.restore(to: export_id)]),
     )
     PlayerExportedGif(gif) -> #(
       Model(..model, notice: Some(Exported(gif:))),
@@ -312,16 +327,15 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
       effect.none(),
     )
     UserClickedPublish ->
-      case option.then(model.notice, unpublished_gif) {
+      case option.then(model.notice, publishable_gif) {
         Some(gif) -> #(
-          Model(..model, notice: Some(Publishing)),
+          Model(..model, notice: Some(Publishing(gif:))),
           publish.publish(
             gif,
             on_published: ApiPublishedGif(gif, _),
             on_failed: fn(error, gif) { ApiFailedToPublish(gif:, error:) },
           ),
         )
-        // 続けて押した 2 回目
         None -> #(model, effect.none())
       }
     ApiPublishedGif(gif:, url:) -> #(
@@ -381,6 +395,20 @@ fn can_open(model: Model) -> Bool {
   model.account != LoggingOut && !is_publishing(model)
 }
 
+// ログインとログアウトは、押すと知らせが消えるので、残しておく知らせがある間は、させない
+fn can_log_in(model: Model) -> Bool {
+  let is_ready = model.account == LoggedOut || model.account == Unchecked
+  is_ready && !is_kept(model.notice)
+}
+
+fn can_log_out(model: Model) -> Bool {
+  model.account == LoggedIn && !is_kept(model.notice)
+}
+
+fn can_export(model: Model) -> Bool {
+  model.notice != Some(Exporting) && !is_publishing(model)
+}
+
 fn finish_copy(model: Model, result: Copy) -> Model {
   use copy <- change_copy(model)
   case copy {
@@ -401,7 +429,7 @@ fn change_copy(model: Model, change: fn(Copy) -> Copy) -> Model {
     | Some(Exporting)
     | Some(Exported(..))
     | Some(FailedToExport)
-    | Some(Publishing)
+    | Some(Publishing(..))
     | Some(FailedToPublish(..))
     | Some(ReturnedWithoutLogin(..))
     | Some(FailedToCheckLogin)
@@ -413,7 +441,7 @@ fn change_copy(model: Model, change: fn(Copy) -> Copy) -> Model {
 
 fn is_publishing(model: Model) -> Bool {
   case model.notice {
-    Some(Publishing) -> True
+    Some(Publishing(..)) -> True
     Some(Opening(..))
     | Some(FailedToOpen(..))
     | Some(FailedToPlay)
@@ -430,16 +458,25 @@ fn is_publishing(model: Model) -> Bool {
   }
 }
 
-// 発行のボタンを押すと送る GIF
-fn unpublished_gif(notice: Notice) -> Option(ExportedGif) {
+// 発行のボタンを押すと送る GIF。押せないときは None
+fn publishable_gif(notice: Notice) -> Option(ExportedGif) {
   case notice {
-    Exported(gif:) | FailedToPublish(gif:, error: _) -> Some(gif)
+    Exported(gif:) ->
+      case publish.check(gif) {
+        Ok(Nil) -> Some(gif)
+        Error(_) -> None
+      }
+    FailedToPublish(gif:, error:) ->
+      case publish.can_retry(error) {
+        True -> Some(gif)
+        False -> None
+      }
     Opening(..)
     | FailedToOpen(..)
     | FailedToPlay
     | Exporting
     | FailedToExport
-    | Publishing
+    | Publishing(..)
     | Published(..)
     | ReturnedWithoutLogin(..)
     | FailedToCheckLogin
@@ -454,7 +491,7 @@ fn is_kept(notice: Option(Notice)) -> Bool {
     Some(Opening(..))
     | Some(Exporting)
     | Some(Exported(..))
-    | Some(Publishing)
+    | Some(Publishing(..))
     | Some(FailedToPublish(..))
     | Some(Published(..)) -> True
     Some(FailedToOpen(..))
@@ -513,6 +550,7 @@ pub fn view(model: Model) -> Element(Message) {
           LoggedIn ->
             element.map(gallery.view_open_button(), GallerySentMessage)
           Checking
+          | Rechecking
           | Unchecked
           | LoggedOut
           | LoggingIn
@@ -520,14 +558,9 @@ pub fn view(model: Model) -> Element(Message) {
           | JustLoggedOut -> element.none()
         },
         case model.image {
-          Some(_) ->
-            view_export(
-              is_disabled: model.notice == Some(Exporting)
-              || is_publishing(model),
-            )
+          Some(_) -> view_export(can_press: can_export(model))
           // ログインすると画面を離れ、開いている画像が消えるので、開く前だけに出す
-          None ->
-            view_account(model.account, keeps_notice: is_kept(model.notice))
+          None -> view_account(model)
         },
       ]),
     ]),
@@ -584,45 +617,51 @@ fn view_picker(is_disabled is_disabled: Bool) -> Element(Message) {
     html.text("画像を選択"),
     html.input([
       attribute.type_("file"),
+      attribute.id(picker_id),
       attribute.disabled(is_disabled),
       attribute.accept(["image/gif", "image/png", "image/jpeg", "image/webp"]),
     ]),
   ])
 }
 
-// 押すと知らせが消えるので、残しておく知らせがある間は、押せないようにする
-fn view_account(
-  account: Account,
-  keeps_notice keeps_notice: Bool,
-) -> Element(Message) {
-  let button = fn(content, is_disabled, message) {
+// disabled にするとフォーカスが外れるので、押せないことだけを伝える。押しても、update が何もしない
+fn disabled_unless(can_press: Bool) -> Attribute(message) {
+  attribute.aria_disabled(!can_press)
+}
+
+fn view_account(model: Model) -> Element(Message) {
+  let button = fn(content, can_press, message) {
     html.button(
       [
         attribute.type_("button"),
         attribute.class("account"),
-        attribute.disabled(is_disabled || keeps_notice),
+        disabled_unless(can_press),
         event.on_click(message),
       ],
       content,
     )
   }
-  let log_in = [github_logo(), html.text("GitHub でログイン")]
-  let log_out = [html.text("ログアウト")]
-  case account {
+  case model.account {
     Checking -> element.none()
-    Unchecked | LoggedOut -> button(log_in, False, UserClickedLogin)
-    LoggingIn | JustLoggedOut -> button(log_in, True, UserClickedLogin)
-    LoggedIn -> button(log_out, False, UserClickedLogout)
-    LoggingOut -> button(log_out, True, UserClickedLogout)
+    // 確かめ直す間も、フォーカスが外れないように、押せないボタンを残す
+    Unchecked | LoggedOut | LoggingIn | Rechecking | JustLoggedOut ->
+      button(
+        [github_logo(), html.text("GitHub でログイン")],
+        can_log_in(model),
+        UserClickedLogin,
+      )
+    LoggedIn | LoggingOut ->
+      button([html.text("ログアウト")], can_log_out(model), UserClickedLogout)
   }
 }
 
-fn view_export(is_disabled is_disabled: Bool) -> Element(Message) {
+fn view_export(can_press can_press: Bool) -> Element(Message) {
   html.button(
     [
       attribute.type_("button"),
+      attribute.id(export_id),
       attribute.class("export"),
-      attribute.disabled(is_disabled),
+      disabled_unless(can_press),
       event.on_click(UserClickedExport),
     ],
     [html.text("GIF を作成")],
@@ -644,7 +683,7 @@ fn view_copy(notice: Option(Notice)) -> List(Element(Message)) {
     | Some(Exporting)
     | Some(Exported(..))
     | Some(FailedToExport)
-    | Some(Publishing)
+    | Some(Publishing(..))
     | Some(FailedToPublish(..))
     | Some(ReturnedWithoutLogin(..))
     | Some(FailedToCheckLogin)
@@ -683,14 +722,13 @@ fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
       let title = text.view("GIF を作成しました（" <> format_size(gif.bytes) <> "）")
       case account {
         LoggedIn -> {
-          let checked = publish.check(gif)
-          let reason = case checked {
+          let reason = case publish.check(gif) {
             Ok(Nil) -> None
             Error(error) -> Some(publish.describe_gif_error(error))
           }
           [
             view_message(title, reason),
-            view_actions(gif, view_publish(is_disabled: checked != Ok(Nil))),
+            view_actions(gif, view_publish(notice)),
           ]
         }
         Checking
@@ -698,20 +736,23 @@ fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
         | LoggedOut
         | LoggingIn
         | LoggingOut
+        | Rechecking
         | JustLoggedOut -> [
           view_message(title, None),
           view_actions(gif, element.none()),
         ]
       }
     }
-    Publishing -> [
+    Publishing(gif:) -> [
       view_message(text.view("公開しています"), Some("このページを閉じないでください。")),
+      // 押したボタンを消すと、フォーカスが外れる
+      view_actions(gif, view_publish(notice)),
     ]
     FailedToPublish(gif:, error:) -> {
       let Description(title:, detail:) = publish.describe_error(error)
       [
         view_error(text.view(title), detail),
-        view_actions(gif, view_publish(is_disabled: !publish.can_retry(error))),
+        view_actions(gif, view_publish(notice)),
       ]
     }
     Published(gif:, url:, copy: _) -> {
@@ -806,12 +847,12 @@ fn view_actions(
   ])
 }
 
-fn view_publish(is_disabled is_disabled: Bool) -> Element(Message) {
+fn view_publish(notice: Notice) -> Element(Message) {
   html.button(
     [
       attribute.type_("button"),
       attribute.class("publish"),
-      attribute.disabled(is_disabled),
+      disabled_unless(publishable_gif(notice) != None),
       event.on_click(UserClickedPublish),
     ],
     [html.text("公開する")],

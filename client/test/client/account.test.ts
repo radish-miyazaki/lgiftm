@@ -96,9 +96,10 @@ test("ログインを始めて、返された URL を開く", async (t) => {
 
 test("GitHub の画面から「戻る」で続きが出たときだけ、ログインしているかを聞き直す", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  for (const [isLoggedIn, label] of [
+  for (const [isLoggedIn, change] of [
     [true, "ログアウト"],
-    [false, "GitHub でログイン"],
+    // 同じ文のボタンが残り、押せるようになる
+    [false, "disabled"],
   ] as const) {
     const answers = { [LOGIN]: () => Response.json({ url: GITHUB }), [CHECK]: session(isLoggedIn) };
     const page = await start(t, answers, []);
@@ -107,7 +108,7 @@ test("GitHub の画面から「戻る」で続きが出たときだけ、ログ�
     assert.deepEqual(page.requests, [LOGIN]);
     await page.restore(true);
     assert.deepEqual(page.requests, [LOGIN, CHECK]);
-    assert.ok(page.shows(label));
+    assert.ok(page.shows(change));
   }
 });
 
@@ -207,6 +208,9 @@ test("localStorage を使えなくても、ログインとログアウトがで�
   const page = await start(t, answers, null);
   await page.act(Message$UserClickedLogout());
   assert.ok(!page.shows("ログアウトできませんでした"));
+  // ログアウトの直後は、ログインを押せない
+  t.mock.timers.tick(1000);
+  await page.settle();
   await page.act(Message$UserClickedLogin());
   assert.deepEqual(page.opened, [GITHUB]);
 });
