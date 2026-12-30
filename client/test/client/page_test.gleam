@@ -1,6 +1,6 @@
 import client/account.{
   Checking, JustLoggedOut, LoggedIn, LoggedOut, LoggingIn, LoggingOut,
-  Rechecking, RequestFailed, Unchecked,
+  Rechecking, RequestFailed, RequestLimitReached, Unchecked,
 }
 import client/gallery
 import client/page
@@ -22,6 +22,8 @@ import lustre/element
 
 type Page =
   Simulation(page.Model, page.Message)
+
+const request_limit = "今日使える回数の上限に達しました。日本時間の 9\u{a0}時を過ぎると、また使えます。"
 
 const play = "再生"
 
@@ -517,6 +519,7 @@ pub fn publish_failure_is_shown_test() {
   let stopped = "現在、新しい画像は公開できません"
   use #(error, title, detail, can_retry) <- list.each([
     #(publish.RequestFailed, "公開できたか確認できませんでした", again <> "二重には公開されません。", True),
+    #(publish.RequestLimitReached, failed, request_limit, True),
     #(Refused(publish_failure.InvalidRequest), failed, unpublishable, False),
     #(Refused(publish_failure.InvalidGif), failed, unpublishable, False),
     #(
@@ -759,6 +762,44 @@ pub fn logout_test() {
     simulate.message(page, page.ApiEndedSession(Error(RequestFailed)))
   assert account_button(failed) == Ok(#("ログアウト", False))
   assert shows_error(failed, "ログアウトできませんでした", "もう一度お試しください。")
+}
+
+pub fn request_limit_is_explained_for_account_test() {
+  use #(account, message, title) <- list.each([
+    #(
+      Checking,
+      page.ApiCheckedAccount(Error(RequestLimitReached)),
+      "ログインの状態を確認できませんでした",
+    ),
+    #(
+      LoggingIn,
+      page.ApiStartedLogin(Error(RequestLimitReached)),
+      "ログインを開始できませんでした",
+    ),
+    #(
+      LoggingOut,
+      page.ApiEndedSession(Error(RequestLimitReached)),
+      "ログアウトできませんでした",
+    ),
+  ])
+  let app =
+    lustre.application(
+      fn(_) {
+        #(
+          page.Model(
+            image: None,
+            notice: None,
+            account:,
+            gallery: gallery.closed,
+          ),
+          effect.none(),
+        )
+      },
+      page.update,
+      page.view,
+    )
+  let page = simulate.start(app, Nil) |> simulate.message(message)
+  assert shows_error(page, title, request_limit)
 }
 
 pub fn logout_pause_keeps_other_account_test() {

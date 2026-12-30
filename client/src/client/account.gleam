@@ -33,6 +33,8 @@ pub type Account {
 pub type AccountError {
   /// つながらないか、期待した応答ではない
   RequestFailed
+  /// 1 日に使える回数を超えた
+  RequestLimitReached
 }
 
 // ログインを押したことがあるブラウザに付ける印
@@ -84,6 +86,7 @@ pub fn log_out(
       storage.remove(mark)
       dispatch(on_ended(Ok(Nil)))
     }
+    api.RequestLimitReached -> dispatch(on_ended(Error(RequestLimitReached)))
     Answered(..) | Unreachable -> dispatch(on_ended(Error(RequestFailed)))
   }
 }
@@ -92,6 +95,7 @@ fn read(answer: Answer, decoder: Decoder(a)) -> Result(a, AccountError) {
   case answer {
     Answered(status: 200, body:) ->
       json.parse(body, decoder) |> result.replace_error(RequestFailed)
+    api.RequestLimitReached -> Error(RequestLimitReached)
     Answered(..) | Unreachable -> Error(RequestFailed)
   }
 }

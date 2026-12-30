@@ -13,7 +13,8 @@ async function request(
   try {
     const response = await fetch(path, {
       ...init,
-      headers: { "content-type": contentType },
+      // accept を付けると、Cloudflare が API の前で断ったときの応答も JSON になり、理由の番号を読める
+      headers: { accept: "application/json", "content-type": contentType },
       // API は、ほかの URL に移さない
       redirect: "error",
       signal: AbortSignal.timeout(timeout),
@@ -28,7 +29,7 @@ export function send(method: string, path: string, onAnswered: (answer: Answer$)
   void request(path, "application/json", TIMEOUT_MS, { method }).then(onAnswered);
 }
 
-export function postGif(
+export function sendGif(
   path: string,
   gif: GifFile,
   timeoutSeconds: number,

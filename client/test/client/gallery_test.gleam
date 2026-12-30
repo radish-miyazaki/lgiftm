@@ -5,13 +5,13 @@ import client/account.{
 import client/gallery.{
   type Deletion, type Gallery, type PublishedImage, Accepted, ApiAnsweredDelete,
   ApiLoadedPage, BrowserClosedDialog, BrowserCopied, BrowserFailedToCopy,
-  BrowserFailedToLoadPicture, Closed, Confirming, Copied, Copying, Deleted,
-  Deleting, FailedToCopy, FailedToDelete, FailedToLoad, Finished, Linked, Loaded,
-  Loading, LoginExpired, NotConfirmed, NotCopied, NotDeleting, NotFound,
-  NotLoggedIn, Open, Page, PublishedImage, RequestFailed, Retrying, Shown,
-  Stopped, Unavailable, Unloaded, UserCancelledDelete, UserClickedCopy,
-  UserClickedDelete, UserClickedMore, UserClickedOpen, UserConfirmedDelete,
-  closed,
+  BrowserFailedToLoadPicture, Closed, Confirming, Copied, Copying,
+  DeleteLimitReached, Deleted, Deleting, FailedToCopy, FailedToDelete,
+  FailedToLoad, Finished, Linked, LoadLimitReached, Loaded, Loading,
+  LoginExpired, NotConfirmed, NotCopied, NotDeleting, NotFound, NotLoggedIn,
+  Open, Page, PublishedImage, RequestFailed, Retrying, Shown, Stopped,
+  Unavailable, Unloaded, UserCancelledDelete, UserClickedCopy, UserClickedDelete,
+  UserClickedMore, UserClickedOpen, UserConfirmedDelete, closed,
 }
 import client/page
 import core/image_id
@@ -160,9 +160,12 @@ pub fn empty_gallery_is_explained_test() {
   assert !shows(gallery, more)
 }
 
+const request_limit = "今日使える回数の上限に達しました。日本時間の 9\u{a0}時を過ぎると、また使えます。"
+
 pub fn failure_keeps_images_and_can_be_retried_test() {
   use #(error, title, detail) <- list.each([
     #(RequestFailed, "公開した画像を読み込めませんでした", ""),
+    #(LoadLimitReached, "公開した画像を読み込めませんでした", request_limit),
     #(NotLoggedIn, "ログインの有効期限が切れています", "別のタブでログインしてから、「もう一度読み込む」を押してください。"),
   ])
   use #(images, after) <- list.each([
@@ -194,7 +197,7 @@ pub fn failure_keeps_images_and_can_be_retried_test() {
   assert shows(gallery, "もう一度読み込む")
   // 別のアカウントでログインし直しても、2 人の画像を混ぜない
   let #(images, after) = case error {
-    RequestFailed -> #(images, after)
+    RequestFailed | LoadLimitReached -> #(images, after)
     NotLoggedIn -> #([], None)
   }
   let retrying = send(gallery, [UserClickedMore])
@@ -455,6 +458,7 @@ pub fn failed_deletion_keeps_image_test() {
   let try_again = "もう一度「削除」を押してください。"
   use #(error, title, detail) <- list.each([
     #(NotConfirmed, "削除できたか確認できませんでした", try_again),
+    #(DeleteLimitReached, "この画像を削除できませんでした", request_limit),
     #(LoginExpired, "ログインの有効期限が切れています", "別のタブでログインしてから、" <> try_again),
     // 削除されていないことがあるので、削除したと伝えない
     #(

@@ -44,6 +44,8 @@ pub type PublishError {
   Refused(failure: PublishFailure)
   /// つながらないか、期待した応答ではない。発行できていることもある
   RequestFailed
+  /// 1 日に使える回数を超えた。この要求は API に届いていない
+  RequestLimitReached
 }
 
 /// サーバーに送り、Markdown にも入れる文言。
@@ -128,6 +130,7 @@ fn read(answer: Answer) -> Result(String, PublishError) {
         Error(Nil) -> Error(RequestFailed)
       }
     }
+    api.RequestLimitReached -> Error(RequestLimitReached)
     Unreachable -> Error(RequestFailed)
   }
 }
@@ -135,7 +138,7 @@ fn read(answer: Answer) -> Result(String, PublishError) {
 /// 同じ GIF を、もう一度送る意味があるか
 pub fn can_retry(error: PublishError) -> Bool {
   case error {
-    RequestFailed -> True
+    RequestFailed | RequestLimitReached -> True
     Refused(failure:) ->
       case failure {
         InvalidRequest | TooLarge | InvalidGif -> False
@@ -176,6 +179,7 @@ pub fn describe_error(error: PublishError) -> Description {
   case error {
     RequestFailed ->
       Description("公開できたか確認できませんでした", Some(try_again <> "二重には公開されません。"))
+    RequestLimitReached -> Description(failed, Some(text.request_limit))
     Refused(failure:) ->
       case failure {
         InvalidRequest | InvalidGif -> Description(failed, Some(unpublishable))

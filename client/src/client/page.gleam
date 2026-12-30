@@ -2,7 +2,8 @@
 
 import client/account.{
   type Account, type AccountError, Checking, JustLoggedOut, LoggedIn, LoggedOut,
-  LoggingIn, LoggingOut, Rechecking, RequestFailed, Unchecked,
+  LoggingIn, LoggingOut, Rechecking, RequestFailed, RequestLimitReached,
+  Unchecked,
 }
 import client/gallery.{type Gallery}
 import client/image_link
@@ -67,9 +68,9 @@ pub type Notice {
   Published(gif: ExportedGif, url: String, copy: Copy)
   /// GitHub から、ログインできずに戻った
   ReturnedWithoutLogin(failure: LoginFailure)
-  FailedToCheckLogin
-  FailedToStartLogin
-  FailedToLogOut
+  FailedToCheckLogin(error: AccountError)
+  FailedToStartLogin(error: AccountError)
+  FailedToLogOut(error: AccountError)
 }
 
 /// 公開した画像の Markdown をコピーした結果
@@ -157,9 +158,9 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
       Model(..model, account: LoggedOut),
       effect.none(),
     )
-    ApiCheckedAccount(Error(RequestFailed)) -> {
+    ApiCheckedAccount(Error(error)) -> {
       // GitHub から戻った理由のほうが役に立つので、残す
-      let notice = option.or(model.notice, Some(FailedToCheckLogin))
+      let notice = option.or(model.notice, Some(FailedToCheckLogin(error:)))
       #(Model(..model, notice:, account: Unchecked), effect.none())
     }
     UserClickedLogin ->
@@ -183,8 +184,8 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
             timer.wait(leaving_limit, BrowserStayedOnPage),
           ]),
         )
-        False, Error(RequestFailed) -> #(
-          notify(logged_out, FailedToStartLogin),
+        False, Error(error) -> #(
+          notify(logged_out, FailedToStartLogin(error:)),
           effect.none(),
         )
       }
@@ -212,8 +213,8 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
       Model(..model, account: JustLoggedOut),
       timer.wait(logout_pause, LogoutPauseEnded),
     )
-    ApiEndedSession(Error(RequestFailed)) -> #(
-      notify(Model(..model, account: LoggedIn), FailedToLogOut),
+    ApiEndedSession(Error(error)) -> #(
+      notify(Model(..model, account: LoggedIn), FailedToLogOut(error:)),
       effect.none(),
     )
     LogoutPauseEnded -> #(
@@ -436,9 +437,9 @@ fn change_copy(model: Model, change: fn(Copy) -> Copy) -> Model {
     | Some(Publishing(..))
     | Some(FailedToPublish(..))
     | Some(ReturnedWithoutLogin(..))
-    | Some(FailedToCheckLogin)
-    | Some(FailedToStartLogin)
-    | Some(FailedToLogOut)
+    | Some(FailedToCheckLogin(..))
+    | Some(FailedToStartLogin(..))
+    | Some(FailedToLogOut(..))
     | None -> model
   }
 }
@@ -455,9 +456,9 @@ fn is_publishing(model: Model) -> Bool {
     | Some(FailedToPublish(..))
     | Some(Published(..))
     | Some(ReturnedWithoutLogin(..))
-    | Some(FailedToCheckLogin)
-    | Some(FailedToStartLogin)
-    | Some(FailedToLogOut)
+    | Some(FailedToCheckLogin(..))
+    | Some(FailedToStartLogin(..))
+    | Some(FailedToLogOut(..))
     | None -> False
   }
 }
@@ -483,9 +484,9 @@ fn publishable_gif(notice: Notice) -> Option(ExportedGif) {
     | Publishing(..)
     | Published(..)
     | ReturnedWithoutLogin(..)
-    | FailedToCheckLogin
-    | FailedToStartLogin
-    | FailedToLogOut -> None
+    | FailedToCheckLogin(..)
+    | FailedToStartLogin(..)
+    | FailedToLogOut(..) -> None
   }
 }
 
@@ -502,9 +503,9 @@ fn is_kept(notice: Option(Notice)) -> Bool {
     | Some(FailedToPlay)
     | Some(FailedToExport)
     | Some(ReturnedWithoutLogin(..))
-    | Some(FailedToCheckLogin)
-    | Some(FailedToStartLogin)
-    | Some(FailedToLogOut)
+    | Some(FailedToCheckLogin(..))
+    | Some(FailedToStartLogin(..))
+    | Some(FailedToLogOut(..))
     | None -> False
   }
 }
@@ -690,9 +691,9 @@ fn view_copy(notice: Option(Notice)) -> List(Element(Message)) {
     | Some(Publishing(..))
     | Some(FailedToPublish(..))
     | Some(ReturnedWithoutLogin(..))
-    | Some(FailedToCheckLogin)
-    | Some(FailedToStartLogin)
-    | Some(FailedToLogOut)
+    | Some(FailedToCheckLogin(..))
+    | Some(FailedToStartLogin(..))
+    | Some(FailedToLogOut(..))
     | None -> []
   }
 }
@@ -800,14 +801,14 @@ fn view_notice(notice: Notice, account: Account) -> List(Element(Message)) {
       }
       [view_failure(text.view(title), detail)]
     }
-    FailedToCheckLogin -> [
-      view_error(text.view("ログインの状態を確認できませんでした"), None),
+    FailedToCheckLogin(error:) -> [
+      view_account_error("ログインの状態を確認できませんでした", error, None),
     ]
-    FailedToStartLogin -> [
-      view_error(text.view("ログインを開始できませんでした"), Some("時間をおいて、もう一度お試しください。")),
+    FailedToStartLogin(error:) -> [
+      view_account_error("ログインを開始できませんでした", error, Some("時間をおいて、もう一度お試しください。")),
     ]
-    FailedToLogOut -> [
-      view_error(text.view("ログアウトできませんでした"), Some("もう一度お試しください。")),
+    FailedToLogOut(error:) -> [
+      view_account_error("ログアウトできませんでした", error, Some("もう一度お試しください。")),
     ]
   }
 }
@@ -828,6 +829,18 @@ fn view_error(
   detail: Option(String),
 ) -> Element(Message) {
   view_lines([attribute.class("error")], title, detail)
+}
+
+// advice は、1 日に使える回数を超えていないときの補足
+fn view_account_error(
+  title: String,
+  error: AccountError,
+  advice: Option(String),
+) -> Element(Message) {
+  view_error(text.view(title), case error {
+    RequestFailed -> advice
+    RequestLimitReached -> Some(text.request_limit)
+  })
 }
 
 fn view_lines(
