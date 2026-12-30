@@ -128,7 +128,7 @@ test("画像を削除すると、本物の binding の先の、3 つの bucket �
   assert.deepEqual(await readKeys(bindings), [[`i/${kept}.gif`], [], []]);
 });
 
-test("1 時間ごとの片付けが、削除中の画像を、本物の binding の先から消す", async () => {
+test("1 時間ごとの片付けが、削除中の画像と、発行の途中で止まった画像を、本物の binding の先から消す", async () => {
   const bindings = await connect();
   const { DATABASE: database } = bindings;
   const worker = await miniflare.getWorker();
@@ -146,20 +146,47 @@ test("1 時間ごとの片付けが、削除中の画像を、本物の binding 
   assert.ok(deleted && kept);
   await database.prepare("UPDATE images SET state_changed_at = unixepoch() - 3600 WHERE id = ?1").bind(deleted).run();
   await putEverywhere(bindings, deleted);
+  // 2 つの組に分かれる枚数にする
+  const others = ["w", "x", "y"].map((letter) => letter.repeat(26));
+  const abandoned = "v".repeat(26);
+  await database.batch(
+    [
+      ...[...others.map((id) => [id, "deleting"]), [abandoned, "preparing"]].map(
+        ([id, state]) =>
+          `INSERT INTO images (id, account_id, request_key, phrase, bytes, state, state_changed_at)
+           VALUES ('${id}', 7, '${id}', 'lgtm', 1, '${state}', 0)`,
+      ),
+      "UPDATE usage_total SET image_count = image_count + 4, bytes = bytes + 4",
+    ].map((sql) => database.prepare(sql)),
+  );
+  for (const id of [...others, abandoned]) await putEverywhere(bindings, id);
 
   // 最初の回は、日時を書くだけ
   assert.equal((await clean()).outcome, "ok");
   assert.deepEqual(
     (await readKeys(bindings)).map((keys) => keys.length),
-    [2, 2, 1],
+    [6, 6, 5],
   );
+  const readStates = async () => {
+    const { results } = await database
+      .prepare("SELECT id, state FROM images ORDER BY state")
+      .all<{ id: string; state: string }>();
+    return results.map(({ id, state }) => [id, state]);
+  };
+  // 途中で止まった画像は、削除中にするだけで、1 時間たった後の回に消す
   assert.equal((await clean()).outcome, "ok");
-  assert.deepEqual(await readKeys(bindings), [[`i/${kept}.gif`], ["last-run.txt"], []]);
-  const rows = await database.prepare("SELECT id FROM images").all<{ id: string }>();
+  assert.deepEqual(await readStates(), [
+    [abandoned, "deleting"],
+    [kept, "published"],
+  ]);
   assert.deepEqual(
-    rows.results.map(({ id }) => id),
-    [kept],
+    (await readKeys(bindings)).map((keys) => keys.filter((key) => key.includes(abandoned)).length),
+    [1, 1, 1],
   );
+  await database.prepare("UPDATE images SET state_changed_at = unixepoch() - 3600 WHERE id = ?1").bind(abandoned).run();
+  assert.equal((await clean()).outcome, "ok");
+  assert.deepEqual(await readStates(), [[kept, "published"]]);
+  assert.deepEqual(await readKeys(bindings), [[`i/${kept}.gif`], ["last-run.txt"], []]);
 
   // D1 が過去に戻ると、失敗として記録される
   await database.prepare("UPDATE health SET last_run_at = 1").run();

@@ -239,17 +239,18 @@ fn failure_decoder() -> Decoder(PublishFailure) {
 
 fn reservation_to_json(reservation: Reservation) -> Json {
   let field = case reservation {
-    Prepared(id:) -> #("prepared", id_to_json(id))
-    AlreadyPublished(id:) -> #("published", id_to_json(id))
+    Prepared(id:) -> #("prepared", step.id_to_json(id))
+    AlreadyPublished(id:) -> #("published", step.id_to_json(id))
   }
   json.object([field])
 }
 
 fn reservation_decoder() -> Decoder(Reservation) {
   decode.one_of(
-    decode.at(["prepared"], id_decoder()) |> decode.map(Prepared),
+    decode.at(["prepared"], step.id_decoder()) |> decode.map(Prepared),
     or: [
-      decode.at(["published"], id_decoder()) |> decode.map(AlreadyPublished),
+      decode.at(["published"], step.id_decoder())
+      |> decode.map(AlreadyPublished),
     ],
   )
 }
@@ -270,7 +271,7 @@ fn start_decoder() -> Decoder(Start) {
 fn finish_to_json(finish: Finish) -> Json {
   let Finish(run: Run(id:, run_id:, request:), upload:) = finish
   json.object([
-    #("id", id_to_json(id)),
+    #("id", step.id_to_json(id)),
     #("run_id", json.string(run_id)),
     #("request", request_to_json(request)),
     #("upload", upload.upload_to_json(upload)),
@@ -278,7 +279,7 @@ fn finish_to_json(finish: Finish) -> Json {
 }
 
 fn finish_decoder() -> Decoder(Finish) {
-  use id <- decode.field("id", id_decoder())
+  use id <- decode.field("id", step.id_decoder())
   use run_id <- decode.field("run_id", decode.string)
   use request <- decode.field("request", request_decoder())
   use upload <- decode.field("upload", upload.upload_decoder())
@@ -301,20 +302,4 @@ fn request_decoder() -> Decoder(record.Request) {
   use phrase <- decode.field("phrase", decode.string)
   use bytes <- decode.field("bytes", decode.int)
   decode.success(record.Request(account_id:, request_key:, phrase:, bytes:))
-}
-
-fn id_to_json(id: ImageId) -> Json {
-  json.string(image_id.to_string(id))
-}
-
-fn id_decoder() -> Decoder(ImageId) {
-  use text <- decode.then(decode.string)
-  case image_id.parse(text) {
-    Ok(id) -> decode.success(id)
-    Error(Nil) -> {
-      // 失敗したときの値は、使われない
-      let placeholder = image_id.create(fn() { 0 })
-      decode.failure(placeholder, "画像の ID")
-    }
-  }
 }

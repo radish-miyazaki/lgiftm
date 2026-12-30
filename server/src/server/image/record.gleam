@@ -5,6 +5,7 @@ import core/image_id.{type ImageId}
 import core/limit
 import gleam/dynamic/decode.{type Decoder}
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option}
 import gleam/result
@@ -384,18 +385,25 @@ pub fn find_deleting(
   read_ids(database, statement)
 }
 
-/// 削除を始めてから時間のたった行を消し、合計から引く。消せたら True を返す。R2 から消した後に呼ぶ
+/// ids の行のうち、削除を始めてから時間のたったものを消し、合計から引く。消した行の数を返す。
+/// 全部の bucket から消し終えた画像だけを渡す
 pub fn finish_deleting(
   database: Database,
-  id: ImageId,
+  ids: List(ImageId),
   now now: Int,
-) -> Promise(Result(Bool, BatchError)) {
-  let target = "FROM images WHERE id = ?1 AND " <> is_delete_due(now: "?2")
-  let values = [id_value(id), Integer(now)]
+) -> Promise(Result(Int, BatchError)) {
+  let target =
+    "FROM images WHERE id IN (SELECT value FROM json_each(?1)) AND "
+    <> is_delete_due(now: "?2")
+  // 1 つの文に渡せる値の数には上限があるので、1 つの値にまとめる
+  let ids = json.array(ids, fn(id) { json.string(image_id.to_string(id)) })
+  let values = [Text(json.to_string(ids)), Integer(now)]
   let statements = [
     // 合計がずれていても行を消せるように、0 より小さくしない
     Statement(
-      "UPDATE usage_total SET image_count = max(image_count - 1, 0), bytes = max(bytes - (SELECT bytes "
+      "UPDATE usage_total SET image_count = max(image_count - (SELECT count(*) "
+        <> target
+        <> "), 0), bytes = max(bytes - (SELECT sum(bytes) "
         <> target
         <> "), 0) WHERE EXISTS (SELECT 1 "
         <> target
@@ -404,7 +412,8 @@ pub fn finish_deleting(
     ),
     Statement("DELETE " <> target <> " RETURNING id", values),
   ]
-  d1.batch(database, statements, decode.at([1], has_rows()))
+  let count = decode.list(decode.success(Nil)) |> decode.map(list.length)
+  d1.batch(database, statements, decode.at([1], count))
 }
 
 fn id_value(id: ImageId) -> Value {

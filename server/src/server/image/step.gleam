@@ -1,6 +1,7 @@
 //// 自分を呼んで、処理の一部を別の実行で動かす。
 //// 別の実行には Gleam の値を渡せないので、JSON の文字列で渡し、JSON の文字列を受け取る
 
+import core/image_id.{type ImageId}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json.{type Json}
 import server/platform/promise.{type Promise}
@@ -40,6 +41,23 @@ pub fn answer(
     Error(reason) -> #("failed", json.string(reason))
   }
   json.to_string(json.object([field]))
+}
+
+/// 画像の ID を渡す形
+pub fn id_to_json(id: ImageId) -> Json {
+  json.string(image_id.to_string(id))
+}
+
+pub fn id_decoder() -> Decoder(ImageId) {
+  use text <- decode.then(decode.string)
+  case image_id.parse(text) {
+    Ok(id) -> decode.success(id)
+    Error(Nil) -> {
+      // 失敗したときの値は、使われない
+      let placeholder = image_id.create(fn() { 0 })
+      decode.failure(placeholder, "画像の ID")
+    }
+  }
 }
 
 fn answer_decoder(decoder: Decoder(a)) -> Decoder(Result(a, String)) {

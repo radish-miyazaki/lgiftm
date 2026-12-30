@@ -288,7 +288,7 @@ test("GIF の形が違って断った番号は、もう使えない", async () =
   assert.equal(show(await reserve("b", { requestKey: "a" })), "KeyUsed");
   // すでに削除を始めていれば、始めた日時を変えない
   await reject(database, { id: "a", runId: "r", now: NOW + 10 });
-  assert.equal(await finishDeleting(database, { id: "a", now: NOW + HOUR }), true);
+  assert.equal(await finishDeleting(database, { ids: ["a"], now: NOW + HOUR }), 1);
 });
 
 test("本人の画像だけを、どの状態からでも削除できる", async () => {
@@ -308,17 +308,49 @@ test("削除を始めて 1 時間たつと行を消し、合計だけを減ら�
   const { database, reserve, state, usage } = await create();
   await reserve("a");
   await reserve("b", { bytes: 20 });
-  const finish = (now: number) => finishDeleting(database, { id: "a", now });
-  assert.equal(await finish(NOW + HOUR), false);
+  const finish = (now: number) => finishDeleting(database, { ids: ["a"], now });
+  assert.equal(await finish(NOW + HOUR), 0);
   await startDeleting(database, { id: "a", accountId: ACCOUNT, now: NOW });
   // もう一度削除しても、待つ時間は延びない
   assert.equal(await startDeleting(database, { id: "a", accountId: ACCOUNT, now: NOW + 10 }), true);
-  assert.equal(await finish(NOW + HOUR - 1), false);
+  assert.equal(await finish(NOW + HOUR - 1), 0);
   assert.deepEqual(await usage(), [[["2026-01-31", 2]], [2, 30]]);
-  assert.equal(await finish(NOW + HOUR), true);
+  assert.equal(await finish(NOW + HOUR), 1);
   assert.equal(await state("a"), undefined);
-  assert.equal(await finish(NOW + HOUR), false);
+  assert.equal(await finish(NOW + HOUR), 0);
   assert.deepEqual(await usage(), [[["2026-01-31", 2]], [1, 20]]);
+});
+
+test("渡した画像のうち、削除を始めて 1 時間たった行だけをまとめて消し、その分だけを合計から引く", async () => {
+  const { database, exec, state, usage } = await create();
+  const rows: [string, string, number, number][] = [
+    ["a", "deleting", NOW - HOUR, 1],
+    ["b", "deleting", 0, 2],
+    // 渡さない
+    ["c", "deleting", 0, 4],
+    ["d", "deleting", NOW - HOUR + 1, 8],
+    ["e", "published", 0, 16],
+  ];
+  for (const [id, state, changed, bytes] of rows) {
+    await exec(
+      `INSERT INTO images (id, account_id, request_key, phrase, bytes, state, state_changed_at)
+       VALUES ('${toRowId(id)}', ${ACCOUNT}, '${id}', 'lgtm', ${bytes}, '${state}', ${changed})`,
+    );
+  }
+  await exec("UPDATE usage_total SET image_count = 5, bytes = 31");
+  const ids = ["a", "b", "d", "e", "none"];
+  assert.equal(await finishDeleting(database, { ids, now: NOW }), 2);
+  assert.deepEqual(await Promise.all(rows.map(([id]) => state(id))), [
+    undefined,
+    undefined,
+    "deleting",
+    "deleting",
+    "published",
+  ]);
+  assert.deepEqual((await usage())[1], [3, 28]);
+  // 同じ画像をもう一度渡しても、合計を引かない
+  assert.equal(await finishDeleting(database, { ids, now: NOW }), 0);
+  assert.deepEqual((await usage())[1], [3, 28]);
 });
 
 test("合計がずれていても、行を消せる", async () => {
@@ -326,7 +358,7 @@ test("合計がずれていても、行を消せる", async () => {
   await reserve("a");
   await exec("UPDATE usage_total SET image_count = 0, bytes = 3");
   await startDeleting(database, { id: "a", accountId: ACCOUNT, now: NOW });
-  assert.equal(await finishDeleting(database, { id: "a", now: NOW + HOUR }), true);
+  assert.equal(await finishDeleting(database, { ids: ["a"], now: NOW + HOUR }), 1);
   assert.deepEqual((await usage())[1], [0, 0]);
 });
 
@@ -363,7 +395,7 @@ test("データベースが失敗したら、どの関数も失敗を返す", as
     publish(broken, { ...run, ...GIF }),
     reject(broken, run),
     startDeleting(broken, { id: "a", accountId: ACCOUNT, now: NOW }),
-    finishDeleting(broken, run),
+    finishDeleting(broken, { ids: ["a"], now: NOW }),
   ];
   for (const call of calls) await assert.rejects(call, /つながらない/);
 });

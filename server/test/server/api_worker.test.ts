@@ -53,13 +53,17 @@ test("動いているバージョンの ID と commit を返す", async () => {
 
 test("外からの要求は、自分を呼ぶ入口に届かない", async () => {
   // fetch があると、要求を受け取れてしまう
-  const { PublishStart, PublishFinish, UploadSteps } = entrypoints;
+  const { PublishStart, PublishFinish, UploadSteps, CleanupSteps, CleanupGroups } = entrypoints;
   assert.deepEqual(
-    [PublishStart, PublishFinish, UploadSteps].map(({ prototype }) => Object.getOwnPropertyNames(prototype)),
+    [PublishStart, PublishFinish, UploadSteps, CleanupSteps, CleanupGroups].map(({ prototype }) =>
+      Object.getOwnPropertyNames(prototype),
+    ),
     [
       ["constructor", "start"],
       ["constructor", "finish"],
       ["constructor", "checkRange", "copy"],
+      ["constructor", "compare", "finishDeleting", "abandon", "cleanUploads"],
+      ["constructor", "finish"],
     ],
   );
   for (const path of ["/PublishFinish", "/api/PublishFinish", "/api/PublishFinish/finish", "/api/images/finish"]) {
@@ -96,7 +100,14 @@ test("測る入口は残っていない", async () => {
       assert.equal(await response.text(), "");
     }
   }
-  assert.deepEqual(Object.keys(entrypoints), ["PublishFinish", "PublishStart", "UploadSteps", "default"]);
+  assert.deepEqual(Object.keys(entrypoints), [
+    "CleanupGroups",
+    "CleanupSteps",
+    "PublishFinish",
+    "PublishStart",
+    "UploadSteps",
+    "default",
+  ]);
 });
 
 test("Cookie のないログアウトは、D1 を呼ばずに成功にする", async () => {

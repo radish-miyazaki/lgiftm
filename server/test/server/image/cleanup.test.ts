@@ -4,10 +4,11 @@ import { test } from "node:test";
 import { type ImageId$, to_string } from "../../../build/dev/javascript/core/core/image_id.mjs";
 import { type Result, Result$Error, Result$Ok } from "../../../build/dev/javascript/server/gleam.mjs";
 import {
-  clean,
-  Report$Report$abandoned,
-  Report$Report$failures,
-  Report$Report$finished,
+  abandon,
+  finish_deleting,
+  finish_group,
+  Progress$Progress$count,
+  Progress$Progress$failures,
 } from "../../../build/dev/javascript/server/server/image/cleanup.mjs";
 import { Buckets$Buckets } from "../../../build/dev/javascript/server/server/image/delete.mjs";
 import type { Database } from "../../../build/dev/javascript/server/server/platform/d1.ts";
@@ -51,8 +52,12 @@ async function create(rows: Record<string, Row>) {
         [row["state"], row["state_changed_at"]],
       ]),
     );
+  // 消そうとした画像と、そのときの行の状態
   const erased: string[] = [];
+  // 組ごとの枚数
+  const groups: number[] = [];
   return {
+    groups,
     database,
     exec,
     images,
@@ -64,20 +69,35 @@ async function create(rows: Record<string, Row>) {
       fail = () => false,
       // 確かめた後、片付ける前に、D1 で実行する文
       change = "SELECT 1",
-    }: { now?: number; connection?: Database; fail?: (name: Name, id: string) => boolean; change?: string } = {}) {
+      // bucket から消している間に、D1 で実行する文
+      changeWhileErasing = "SELECT 1",
+    }: {
+      now?: number;
+      connection?: Database;
+      fail?: (name: Name, id: string) => boolean;
+      change?: string;
+      changeWhileErasing?: string;
+    } = {}) {
       erased.length = 0;
+      groups.length = 0;
       const [open, stopped, uploads] = NAMES.map((name): Erase => async (id) => {
         const target = toName(to_string(id));
         erased.push(`${name} ${target} ${(await images())[target]?.[0]}`);
+        await exec(changeWhileErasing);
         return fail(name, target) ? Result$Error("失敗") : Result$Ok(undefined);
       });
       const checked = await createChecked(database, now);
       await exec(change);
-      const report = await clean(connection, Buckets$Buckets(open!, stopped!, uploads!), checked);
+      const buckets = Buckets$Buckets(open!, stopped!, uploads!);
+      const finished = await finish_deleting(connection, checked, (ids) => {
+        groups.push([...ids].length);
+        return finish_group(connection, ids, buckets, checked);
+      });
+      const abandoned = await abandon(connection, checked);
       return {
-        finished: Report$Report$finished(report),
-        abandoned: Report$Report$abandoned(report),
-        failures: [...Report$Report$failures(report)],
+        finished: Progress$Progress$count(finished),
+        abandoned: Progress$Progress$count(abandoned),
+        failures: [finished, abandoned].flatMap((progress) => [...Progress$Progress$failures(progress)]),
       };
     },
   };
@@ -104,7 +124,7 @@ test("公開中や表示を止めた画像は、どれだけ古くても、行�
   assert.deepEqual(await images(), rows);
 });
 
-test("準備中のまま 1 時間たち、最後の実行からも 1 時間たった画像だけを、削除中にして消す", async () => {
+test("準備中のまま 1 時間たち、最後の実行からも 1 時間たった画像だけを、削除中にし、その 1 時間後に消す", async () => {
   const state = "preparing";
   const { clean, images, erased } = await create({
     a: { state },
@@ -115,7 +135,7 @@ test("準備中のまま 1 時間たち、最後の実行からも 1 時間た�
     f: { state, run: NOW - HOUR + 1, isEnded: true },
   });
   assert.deepEqual(await clean(), { finished: 0, abandoned: 2, failures: [] });
-  assert.deepEqual([...erased].sort(), [...erasedFrom("a"), ...erasedFrom("b")].sort());
+  assert.deepEqual(erased, []);
   assert.deepEqual(await images(), {
     a: ["deleting", NOW],
     b: ["deleting", NOW],
@@ -124,10 +144,10 @@ test("準備中のまま 1 時間たち、最後の実行からも 1 時間た�
     e: [state, NOW - HOUR + 1],
     f: [state, NOW - HOUR],
   });
-  // 削除中にしてから 1 時間たつと、もう一度消してから、行を消す
   assert.equal((await clean({ now: NOW + HOUR - 1 })).finished, 0);
+  assert.deepEqual(erased, []);
   assert.equal((await clean({ now: NOW + HOUR })).finished, 2);
-  assert.deepEqual(erased.slice(0, 3), erasedFrom("a"));
+  assert.deepEqual(erased, [...erasedFrom("a"), ...erasedFrom("b")]);
 });
 
 test("どれか 1 つの bucket から消せなければ、行を残し、ほかの画像は続ける。次の回にやり直す", async () => {
@@ -144,15 +164,45 @@ test("どれか 1 つの bucket から消せなければ、行を残し、ほか
   }
 });
 
-test("途中で止まった画像を消せなくても、削除中になるので、次に片付けられる", async () => {
-  const { clean, images } = await create({ a: { state: "preparing" } });
-  assert.deepEqual(await clean({ fail: () => true }), {
-    finished: 0,
-    abandoned: 1,
-    failures: ["公開用", "停止用", "検査前"].map((label) => `${toRowId("a")}: ${label}: 失敗`),
+test("いつも消せない 1 枚があっても、ほかの画像は、その回と次の回に全部片付く", async () => {
+  // 消せない画像がいちばん古いので、毎回選ばれる。大きさは全部違う
+  const names = Array.from({ length: 25 }, (_, index) => String.fromCharCode(97 + index));
+  for (const name of NAMES) {
+    const { clean, images, total } = await create(
+      Object.fromEntries(names.map((id, index) => [id, { changed: index, bytes: 2 ** index }])),
+    );
+    const fail = (bucket: Name, id: string) => bucket === name && id === "a";
+    assert.equal((await clean({ fail })).finished, 19);
+    // 残るのは、a と、20 枚に入らなかった 5 枚
+    assert.deepEqual(Object.keys(await images()), ["a", ...names.slice(20)]);
+    assert.deepEqual(await total(), { image_count: 6, bytes: 1 + 2 ** 25 - 2 ** 20 });
+    for (const finished of [5, 0]) {
+      const report = await clean({ fail });
+      assert.equal(report.finished, finished);
+      assert.equal(report.failures.length, 1);
+      assert.deepEqual(await images(), { a: ["deleting", 0] });
+      assert.deepEqual(await total(), { image_count: 1, bytes: 1 });
+    }
+  }
+});
+
+test("bucket から消している間に片付けてよくなった画像の行は、消さない", async () => {
+  const { clean, images, erased, total } = await create({ a: { bytes: 3 }, b: { changed: NOW, bytes: 4 } });
+  const changeWhileErasing = `UPDATE images SET state_changed_at = 0 WHERE request_key = 'b'`;
+  assert.deepEqual(await clean({ changeWhileErasing }), { finished: 1, abandoned: 0, failures: [] });
+  assert.deepEqual(erased, erasedFrom("a"));
+  assert.deepEqual(await images(), { b: ["deleting", 0] });
+  assert.deepEqual(await total(), { image_count: 1, bytes: 4 });
+});
+
+test("2 枚を続けて消せなければ、両方の理由を返す", async () => {
+  const { clean, images } = await create({ a: { changed: 0 }, b: { changed: 1 }, c: { changed: 2 } });
+  assert.deepEqual(await clean({ fail: (bucket, id) => bucket === "public" && id !== "c" }), {
+    finished: 1,
+    abandoned: 0,
+    failures: ["a", "b"].map((id) => `${toRowId(id)}: 公開用: 失敗`),
   });
-  assert.deepEqual(await images(), { a: ["deleting", NOW] });
-  assert.equal((await clean({ now: NOW + HOUR })).finished, 1);
+  assert.deepEqual(await images(), { a: ["deleting", 0], b: ["deleting", 1] });
 });
 
 test("ID の形が違う行があっても、その行だけを飛ばし、理由に ID を入れる", async () => {
@@ -170,10 +220,10 @@ test("ID の形が違う行があっても、その行だけを飛ばし、理�
   }
 });
 
-test("1 回に片付ける枚数を限り、古いものから進める", async () => {
+test("1 回に片付ける枚数を限り、古いものから、3 枚ずつの組で進める", async () => {
   const names = Array.from({ length: 21 }, (_, index) => String.fromCharCode(97 + index));
   const changed = (index: number) => NOW - HOUR - index;
-  const { clean, images } = await create(
+  const { clean, images, groups } = await create(
     Object.fromEntries(
       names.flatMap((name, index) => [
         [`d${name}`, { changed: changed(index) }],
@@ -182,6 +232,7 @@ test("1 回に片付ける枚数を限り、古いものから進める", async 
     ),
   );
   assert.deepEqual(await clean(), { finished: 20, abandoned: 20, failures: [] });
+  assert.deepEqual(groups, [3, 3, 3, 3, 3, 3, 2]);
   const rows = await images();
   assert.deepEqual(rows["da"], ["deleting", changed(0)]);
   assert.deepEqual(rows["pa"], ["preparing", changed(0)]);
@@ -242,6 +293,18 @@ test("D1 が失敗したら理由を返し、できる分は続ける", async ()
     const count = Object.keys(left).length;
     assert.deepEqual(await total(), { image_count: count, bytes: count * 10 });
   }
+});
+
+test("bucket と D1 の両方が失敗したら、両方の理由を返す", async () => {
+  const { clean, images, total, database } = await create({ a: { changed: 0 }, b: {} });
+  const fail = (bucket: Name, id: string) => bucket === "public" && id === "a";
+  assert.deepEqual(await clean({ fail, connection: breakAt(database, 1) }), {
+    finished: 0,
+    abandoned: 0,
+    failures: [`${toRowId("a")}: 公開用: 失敗`, `${toRowId("b")}: 行を消せたか分からない: Error: D1 の失敗`],
+  });
+  assert.deepEqual(Object.keys(await images()), ["a", "b"]);
+  assert.deepEqual(await total(), { image_count: 2, bytes: 20 });
 });
 
 test("D1 で確定した後に応答だけが失敗しても、合計を 2 回引かず、次の回に片付ける", async () => {
