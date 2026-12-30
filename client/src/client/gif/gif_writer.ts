@@ -1,5 +1,5 @@
 // GIF を 1 コマずつ書き出す。
-// ブロックの並びとデータの区切り方は、サーバーの検査（server/src/server/image/gif.gleam）が受け取る形に合わせる。
+// ブロックの並びとデータの区切り方は、サーバーの検査（server/src/server/platform/gif_blocks.ts）が受け取る形に合わせる。
 import { chooseColors } from "./color_table.ts";
 
 // colors は、透明の 1 色を含む色の数
