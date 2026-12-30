@@ -60,7 +60,8 @@ async function createPng(page: Page): Promise<File> {
 }
 
 async function openPage(browser: Browser, viewport: typeof PC, reducedMotion: "reduce" | "no-preference", path = "/") {
-  const page = await browser.newPage({ viewport, reducedMotion });
+  // browser.newPage() で作ると、page.close() が、ページを離れる前の確認を出さずに閉じる
+  const page = await (await browser.newContext({ viewport, reducedMotion })).newPage();
   const problems: string[] = [];
   const requests: string[] = [];
   const report = (problem: string) => {
@@ -550,6 +551,10 @@ for (const [type, viewports] of [
       await page.getByRole("link", { name: "ダウンロード" }).waitFor();
       assert.deepEqual(await readFocused(), ["GIF を作成", true]);
       await page.getByRole("button", { name: "公開する" }).press("Enter");
+      await page.getByText("公開しています").waitFor();
+      const [dialog] = await Promise.all([page.waitForEvent("dialog"), page.close({ runBeforeUnload: true })]);
+      assert.equal(dialog.type(), "beforeunload");
+      await dialog.dismiss();
       await waitForAnswer("POST /api/images", "公開する");
       await page.getByText("公開しました").waitFor();
       // 同じ所のボタンが、次に使うものに替わる

@@ -17,3 +17,7 @@ export function listenRestored(onRestored: () => undefined): undefined {
     if (persisted) onRestored();
   });
 }
+
+export function confirmLeaving(isNeeded: boolean): undefined {
+  globalThis.onbeforeunload = isNeeded ? (event) => event.preventDefault() : null;
+}

@@ -133,6 +133,30 @@ test("答えが来るまでは、続けて押しても 1 回だけ送り、ド�
   assert.ok(page.shows(IMAGE));
 });
 
+test("答えを待つ間だけ、ページを離れる前に確認を出す", async (t) => {
+  // 付けたままだと、前のページに戻ったときに、ブラウザが残しておいた画面を使えないことがある
+  const isRemoved = () => (Object(globalThis).onbeforeunload ?? null) === null;
+  const asks = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    Object(globalThis).onbeforeunload?.(event);
+    return event.defaultPrevented;
+  };
+  const failure = Promise.withResolvers<Response>();
+  const success = Promise.withResolvers<Response>();
+  const page = await start(t, [() => failure.promise, () => success.promise]);
+  assert.ok(isRemoved());
+  for (const [answer, response] of [
+    [failure, refuse("failed", 500)()],
+    [success, succeed()],
+  ] as const) {
+    await page.publish();
+    assert.equal(asks(), true);
+    answer.resolve(response);
+    await page.settle();
+    assert.ok(isRemoved());
+  }
+});
+
 test("失敗した後は同じ番号で送り直し、番号が使えないときだけ新しい番号にする", async (t) => {
   for (const [answer, isSame] of [
     [refuse("failed", 500), true],

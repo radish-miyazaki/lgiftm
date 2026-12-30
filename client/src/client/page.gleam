@@ -330,17 +330,21 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
       case option.then(model.notice, publishable_gif) {
         Some(gif) -> #(
           Model(..model, notice: Some(Publishing(gif:))),
-          publish.publish(
-            gif,
-            on_published: ApiPublishedGif(gif, _),
-            on_failed: fn(error, gif) { ApiFailedToPublish(gif:, error:) },
-          ),
+          effect.batch([
+            // 結果を見ずに離れると、公開できたかどうかが分からないままになる
+            location.confirm_leaving(is_needed: True),
+            publish.publish(
+              gif,
+              on_published: ApiPublishedGif(gif, _),
+              on_failed: fn(error, gif) { ApiFailedToPublish(gif:, error:) },
+            ),
+          ]),
         )
         None -> #(model, effect.none())
       }
     ApiPublishedGif(gif:, url:) -> #(
       Model(..model, notice: Some(Published(gif:, url:, copy: NotCopied))),
-      effect.none(),
+      location.confirm_leaving(is_needed: False),
     )
     UserClickedCopy(markdown:) -> #(
       // もう一度コピーしても読み上げるように、前の結果を消す
@@ -355,7 +359,7 @@ pub fn update(model: Model, message: Message) -> #(Model, Effect(Message)) {
     BrowserFailedToCopy -> #(finish_copy(model, FailedToCopy), effect.none())
     ApiFailedToPublish(gif:, error:) -> #(
       Model(..model, notice: Some(FailedToPublish(gif:, error:))),
-      effect.none(),
+      location.confirm_leaving(is_needed: False),
     )
     // 発行などの途中で開いても、続きは後ろの画面で進む
     GallerySentMessage(message) -> {
