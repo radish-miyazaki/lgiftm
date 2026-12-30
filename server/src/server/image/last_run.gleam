@@ -1,8 +1,9 @@
 //// 片付けの前に、D1 が過去に戻されていないかを確かめる。
 //// 最後に動いた日時を D1 と R2 の両方に残すので、D1 のほうが古ければ、戻されたと分かる
 
-import gleam/dynamic/decode
+import gleam/dynamic/decode.{type Decoder}
 import gleam/int
+import gleam/json.{type Json}
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
@@ -18,7 +19,7 @@ const key = "last-run.txt"
 // 1 日。時計のずれを許す幅
 const max_ahead_seconds = 86_400
 
-/// 戻されていないことを確かめた印。check だけが作る
+/// 戻されていないことを確かめた印。check が作り、checked_decoder は、同じ回の別の実行に渡した印を読み直す
 pub opaque type Checked {
   Checked(now: Int, last_run: Int)
 }
@@ -83,6 +84,22 @@ pub fn now(checked: Checked) -> Int {
 /// D1 に書いた日時。D1 の日時がこれより古ければ、確かめた後で過去に戻されている
 pub fn last_run(checked: Checked) -> Int {
   checked.last_run
+}
+
+/// 同じ回の別の実行に渡す形
+pub fn checked_to_json(checked: Checked) -> Json {
+  let Checked(now:, last_run:) = checked
+  json.object([
+    #("now", json.int(now)),
+    #("last_run", json.int(last_run)),
+  ])
+}
+
+/// checked_to_json の値だけを渡す
+pub fn checked_decoder() -> Decoder(Checked) {
+  use now <- decode.field("now", decode.int)
+  use last_run <- decode.field("last_run", decode.int)
+  decode.success(Checked(now:, last_run:))
 }
 
 /// ログに書く文

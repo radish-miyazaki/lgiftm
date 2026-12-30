@@ -26,7 +26,7 @@ pub fn delete(
   case deleted {
     Ok(Nil) -> http.reply(204)
     Error(NotFound) -> http.reply(404)
-    // 削除は取り消せず、残った画像は cleanup.clean が消し直すので、受け付けたことを返す
+    // 削除は取り消せず、残った画像は cleanup.finish_group が消し直すので、受け付けたことを返す
     Error(NotErased(reasons:)) -> {
       log.error("画像が残った", id <> ": " <> string.join(reasons, "、"))
       http.reply(202)

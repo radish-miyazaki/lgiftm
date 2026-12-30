@@ -4,10 +4,11 @@ import { test } from "node:test";
 import { type ImageId$, to_string } from "../../../build/dev/javascript/core/core/image_id.mjs";
 import { type Result, Result$Error, Result$Ok } from "../../../build/dev/javascript/server/gleam.mjs";
 import {
-  clean,
-  Report$Report$abandoned,
-  Report$Report$failures,
-  Report$Report$finished,
+  abandon,
+  finish_deleting,
+  finish_group,
+  Progress$Progress$count,
+  Progress$Progress$failures,
 } from "../../../build/dev/javascript/server/server/image/cleanup.mjs";
 import { Buckets$Buckets } from "../../../build/dev/javascript/server/server/image/delete.mjs";
 import type { Database } from "../../../build/dev/javascript/server/server/platform/d1.ts";
@@ -53,7 +54,10 @@ async function create(rows: Record<string, Row>) {
     );
   // 消そうとした画像と、そのときの行の状態
   const erased: string[] = [];
+  // 組ごとの枚数
+  const groups: number[] = [];
   return {
+    groups,
     database,
     exec,
     images,
@@ -75,6 +79,7 @@ async function create(rows: Record<string, Row>) {
       changeWhileErasing?: string;
     } = {}) {
       erased.length = 0;
+      groups.length = 0;
       const [open, stopped, uploads] = NAMES.map((name): Erase => async (id) => {
         const target = toName(to_string(id));
         erased.push(`${name} ${target} ${(await images())[target]?.[0]}`);
@@ -83,11 +88,16 @@ async function create(rows: Record<string, Row>) {
       });
       const checked = await createChecked(database, now);
       await exec(change);
-      const report = await clean(connection, Buckets$Buckets(open!, stopped!, uploads!), checked);
+      const buckets = Buckets$Buckets(open!, stopped!, uploads!);
+      const finished = await finish_deleting(connection, checked, (ids) => {
+        groups.push([...ids].length);
+        return finish_group(connection, ids, buckets, checked);
+      });
+      const abandoned = await abandon(connection, checked);
       return {
-        finished: Report$Report$finished(report),
-        abandoned: Report$Report$abandoned(report),
-        failures: [...Report$Report$failures(report)],
+        finished: Progress$Progress$count(finished),
+        abandoned: Progress$Progress$count(abandoned),
+        failures: [finished, abandoned].flatMap((progress) => [...Progress$Progress$failures(progress)]),
       };
     },
   };
@@ -210,10 +220,10 @@ test("ID の形が違う行があっても、その行だけを飛ばし、理�
   }
 });
 
-test("1 回に片付ける枚数を限り、古いものから進める", async () => {
+test("1 回に片付ける枚数を限り、古いものから、3 枚ずつの組で進める", async () => {
   const names = Array.from({ length: 21 }, (_, index) => String.fromCharCode(97 + index));
   const changed = (index: number) => NOW - HOUR - index;
-  const { clean, images } = await create(
+  const { clean, images, groups } = await create(
     Object.fromEntries(
       names.flatMap((name, index) => [
         [`d${name}`, { changed: changed(index) }],
@@ -222,6 +232,7 @@ test("1 回に片付ける枚数を限り、古いものから進める", async 
     ),
   );
   assert.deepEqual(await clean(), { finished: 20, abandoned: 20, failures: [] });
+  assert.deepEqual(groups, [3, 3, 3, 3, 3, 3, 2]);
   const rows = await images();
   assert.deepEqual(rows["da"], ["deleting", changed(0)]);
   assert.deepEqual(rows["pa"], ["preparing", changed(0)]);
@@ -263,7 +274,7 @@ test("D1 が失敗したら理由を返し、できる分は続ける", async ()
       at: 1,
       finished: 0,
       abandoned: 1,
-      label: "行を消せたか分からない",
+      label: `${toRowId("a")}: 行を消せたか分からない`,
       left: { a: "deleting", b: "deleting" },
     },
     {
@@ -290,7 +301,7 @@ test("bucket と D1 の両方が失敗したら、両方の理由を返す", asy
   assert.deepEqual(await clean({ fail, connection: breakAt(database, 1) }), {
     finished: 0,
     abandoned: 0,
-    failures: [`${toRowId("a")}: 公開用: 失敗`, "行を消せたか分からない: Error: D1 の失敗"],
+    failures: [`${toRowId("a")}: 公開用: 失敗`, `${toRowId("b")}: 行を消せたか分からない: Error: D1 の失敗`],
   });
   assert.deepEqual(Object.keys(await images()), ["a", "b"]);
   assert.deepEqual(await total(), { image_count: 2, bytes: 20 });

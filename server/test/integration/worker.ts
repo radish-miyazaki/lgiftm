@@ -146,29 +146,26 @@ test("1 時間ごとの片付けが、削除中の画像と、発行の途中で
   assert.ok(deleted && kept);
   await database.prepare("UPDATE images SET state_changed_at = unixepoch() - 3600 WHERE id = ?1").bind(deleted).run();
   await putEverywhere(bindings, deleted);
-  // 2 枚以上を続けて消す所も通す
-  const another = "y".repeat(26);
+  // 2 つの組に分かれる枚数にする
+  const others = ["w", "x", "y"].map((letter) => letter.repeat(26));
   const abandoned = "v".repeat(26);
   await database.batch(
     [
-      ...[
-        [another, "deleting"],
-        [abandoned, "preparing"],
-      ].map(
+      ...[...others.map((id) => [id, "deleting"]), [abandoned, "preparing"]].map(
         ([id, state]) =>
           `INSERT INTO images (id, account_id, request_key, phrase, bytes, state, state_changed_at)
            VALUES ('${id}', 7, '${id}', 'lgtm', 1, '${state}', 0)`,
       ),
-      "UPDATE usage_total SET image_count = image_count + 2, bytes = bytes + 2",
+      "UPDATE usage_total SET image_count = image_count + 4, bytes = bytes + 4",
     ].map((sql) => database.prepare(sql)),
   );
-  for (const id of [another, abandoned]) await putEverywhere(bindings, id);
+  for (const id of [...others, abandoned]) await putEverywhere(bindings, id);
 
   // 最初の回は、日時を書くだけ
   assert.equal((await clean()).outcome, "ok");
   assert.deepEqual(
     (await readKeys(bindings)).map((keys) => keys.length),
-    [4, 4, 3],
+    [6, 6, 5],
   );
   const readStates = async () => {
     const { results } = await database
