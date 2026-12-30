@@ -42,7 +42,7 @@ pub fn buckets(
 }
 
 /// 削除する状態にしてから、全部の bucket の画像を消す。
-/// 行と合計の容量は、時間をおいて、もう一度全部の bucket から消した後に、cleanup.clean で片付ける
+/// 行と合計の容量は、時間をおいて、もう一度全部の bucket から消した後に、cleanup.finish_group で片付ける
 pub fn delete(
   database: Database,
   account_id: Int,

@@ -2,7 +2,15 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { App$App } from "./account/login.mjs";
 import { Environment$Environment, handle } from "./api.mjs";
-import { run } from "./image/cleanup.mjs";
+import {
+  abandon,
+  clean_uploads,
+  compare,
+  finish_deleting,
+  finish_group,
+  run,
+  Steps$Steps as CleanupSteps$Steps,
+} from "./image/cleanup_steps.mjs";
 import { buckets } from "./image/delete.mjs";
 import { Destination$Destination } from "./image/publish_request.mjs";
 import { finish, Steps$Steps, start } from "./image/publish_steps.mjs";
@@ -33,6 +41,10 @@ type Context = {
   waitUntil(promise: Promise<unknown>): void;
 };
 
+type CleanupContext = {
+  exports: { CleanupSteps: Pick<CleanupSteps, "compare" | "finishDeleting" | "abandon" | "cleanUploads"> };
+};
+
 declare global {
   namespace Cloudflare {
     interface GlobalProps {
@@ -41,9 +53,9 @@ declare global {
   }
 }
 
-// 発行の途中で、別の実行として自分を呼ぶための入口。
+// ここから CleanupGroups までは、発行や片付けの途中で、別の実行として自分を呼ぶための入口。
 // 名前を付けた export には URL がなく、fetch も持たないので、外からの要求は届かない。
-// 呼んだ側が先に終わっても、始めたことを終えるまで続けるように、waitUntil にも渡す
+// 発行を始めるときと終えるときは、呼んだ側が先に終わっても最後まで続けるように、waitUntil にも渡す
 export class PublishStart extends WorkerEntrypoint<Env> {
   async start(input: string): Promise<string> {
     const output = start(this.env.DATABASE, input, seconds);
@@ -76,6 +88,33 @@ export class UploadSteps extends WorkerEntrypoint<Env> {
   }
 }
 
+// 片付けの途中で失敗した分は、次の回がやり直すので、waitUntil には渡さない
+export class CleanupSteps extends WorkerEntrypoint<Env> {
+  async compare(input: string): Promise<string> {
+    return compare(this.env.DATABASE, this.env.STOPPED, input);
+  }
+
+  async finishDeleting(input: string): Promise<string> {
+    const { CleanupGroups } = this.ctx.exports;
+    return finish_deleting(this.env.DATABASE, input, (input) => CleanupGroups.finish(input));
+  }
+
+  async abandon(input: string): Promise<string> {
+    return abandon(this.env.DATABASE, input);
+  }
+
+  async cleanUploads(input: string): Promise<string> {
+    return clean_uploads(this.env.UPLOADS, input);
+  }
+}
+
+export class CleanupGroups extends WorkerEntrypoint<Env> {
+  async finish(input: string): Promise<string> {
+    const { DATABASE, IMAGES, STOPPED, UPLOADS } = this.env;
+    return finish_group(DATABASE, input, buckets(IMAGES, STOPPED, UPLOADS));
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, context: Context) {
     const { PublishStart, PublishFinish } = context.exports;
@@ -102,9 +141,16 @@ export default {
 
   // Cloudflare に登録した Cron から呼ばれる。
   // 1 時間たったかを秒で比べるので、呼ばれた時刻の早い遅いで変わらないように、予定の時刻を渡す
-  async scheduled(controller, env) {
+  async scheduled(controller: ScheduledController, _env: Env, context: CleanupContext) {
+    const { CleanupSteps } = context.exports;
+    const steps = CleanupSteps$Steps(
+      (input) => CleanupSteps.compare(input),
+      (input) => CleanupSteps.finishDeleting(input),
+      (input) => CleanupSteps.abandon(input),
+      (input) => CleanupSteps.cleanUploads(input),
+    );
     const scheduledSeconds = Math.floor(controller.scheduledTime / 1000);
-    const isDone = await run(env.DATABASE, env.IMAGES, env.STOPPED, env.UPLOADS, scheduledSeconds);
+    const isDone = await run(steps, scheduledSeconds);
     // Cloudflare の実行の記録で、失敗と分かるようにする
     if (!isDone) throw new Error("片付けが終わらなかった。理由は、この前のログにある");
   },
