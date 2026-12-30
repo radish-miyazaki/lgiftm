@@ -199,6 +199,21 @@ test("中止するか、大きすぎるファイルを選ぶと、開いてい�
   assert.equal(second.isTerminated, true);
 });
 
+test("Web Worker が画像を断ると、その理由を出す", async () => {
+  const { drop, lastUpdate } = await start();
+  for (const [reason, expected] of [
+    ["too-narrow", /長い辺/],
+    ["unsupported", /対応していない/],
+    ["知らない名前", /再読み込み/],
+  ] as const) {
+    const worker = await drop();
+    worker.onmessage?.({ data: { kind: "failed", reason } });
+    await advance(0);
+    assert.match(lastUpdate(), expected);
+    assert.equal(worker.isTerminated, true);
+  }
+});
+
 test("中止のボタンが消えたら、始めるときに押したものへフォーカスを移し、ほかの所にあれば動かさない", () => {
   const model = Model$Model(Option$None(), Option$None(), Account$Checking(), closed);
   const cancel = (message: Message$, focused: object) => {

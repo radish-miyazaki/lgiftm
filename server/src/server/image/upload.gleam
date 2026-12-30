@@ -10,7 +10,7 @@ import gleam/json.{type Json}
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
-import server/image
+import server/delivery
 import server/image/gif.{type Gif, type GifError, type Progress, Progress}
 import server/image/publication.{
   type CompletionError, CompletionFailed, Deleted, PermissionLost,
@@ -32,7 +32,7 @@ const range_bytes = 1_048_576
 
 const content_type = "image/gif"
 
-/// この文字で始まるキーだけを、cleanup.clean_uploads が消す。公開用のキー（image.key）は、i/ で始まる
+/// この文字で始まるキーだけを、cleanup.clean_uploads が消す。公開用のキー（delivery.key）は、i/ で始まる
 pub const key_prefix = "upload/"
 
 pub fn key(id: ImageId) -> String {
@@ -110,7 +110,7 @@ fn check_and_copy(
   check_run: CheckRun,
   now: fn() -> Int,
 ) -> Promise(Result(Gif, StoreError)) {
-  let image_key = image.key(id)
+  let image_key = delivery.key(id)
   let size = upload.stored.size
   use <- bool.guard(
     when: size != request.bytes,

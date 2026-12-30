@@ -1,7 +1,8 @@
 // R2 の代わりに、呼び出しを記録する偽の bucket を使う。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Bucket, serveImage } from "../../build/dev/javascript/server/server/image_storage.ts";
+import { serve as serveImage } from "../../build/dev/javascript/server/server/delivery.mjs";
+import type { ReadOnlyBucket as Bucket } from "../../build/dev/javascript/server/server/platform/r2.ts";
 
 // 本物の bucket も渡せることを、型で確かめる
 export const accept = (bucket: R2Bucket): Bucket => bucket;
@@ -87,6 +88,8 @@ test("URL、メソッド、ヘッダーごとに、返す状態と呼ぶ処理�
       200,
       [`get ${KEY}`],
     ]),
+    // 長い値も、ないものとして扱う
+    [`/${KEY}`, { headers: { "if-none-match": Array(200).fill(ETAG).join() } }, {}, 200, [`get ${KEY}`]],
     [`/${KEY}`, range, {}, 200, [`get ${KEY}`]],
     [`/${KEY}`, {}, { empty: true }, 404, [`get ${KEY}`]],
     [`/${KEY}`, {}, { fails: true }, 503, [`get ${KEY}`]],
@@ -107,5 +110,17 @@ test("URL、メソッド、ヘッダーごとに、返す状態と呼ぶ処理�
     assert.deepEqual(headers, status < 400 ? IMAGE_HEADERS : EMPTY_HEADERS, name);
     assert.equal(length, init.method === "HEAD" && status === 200 ? String(IMAGE.byteLength) : undefined, name);
     if (status !== 200 || init.method === "HEAD") assert.equal(await response.text(), "", name);
+  }
+});
+
+test("R2 から読めないときは、例外の文だけをログに書き、応答には何も入れない", async (t) => {
+  const { mock: log } = t.mock.method(console, "error", () => {});
+  for (const method of ["GET", "HEAD"]) {
+    const { response } = await serve(`/${KEY}`, { method }, { fails: true });
+    assert.equal(response.status, 503, method);
+    assert.equal(await response.text(), "", method);
+    assert.deepEqual(log.calls[0]?.arguments, ["R2 から画像を読めない", "Error: secret detail"], method);
+    assert.equal(log.callCount(), 1, method);
+    log.resetCalls();
   }
 });

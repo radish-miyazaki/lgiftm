@@ -1,10 +1,16 @@
 import { BitArray$BitArray, type BitArray, type List, List$Empty, List$NonEmpty } from "../../gleam.mjs";
 import {
+  type Download$,
+  Download$NoObject,
+  Download$Opened,
+  Download$Unchanged,
   type Found$,
   Found$Found,
   Found$Missing,
   Listed$Listed,
   type Listed$,
+  Object$Object,
+  type Object$,
   type Outcome$,
   Outcome$Done,
   Outcome$Failed,
@@ -35,6 +41,14 @@ export type Bucket = {
   head(key: string): Promise<StoredObject | null>;
   delete(key: string | string[]): Promise<void>;
   list(options: { prefix: string; limit: number }): Promise<{ objects: { key: string; uploaded: Date }[] }>;
+};
+
+// 応答に使うもの。httpEtag は、引用符の付いた ETag
+type ServedObject = { httpEtag: string; size: number };
+export type ReadOnlyBucket = {
+  // onlyIf に合わないときは、body のないものを返す
+  get(key: string, options?: { onlyIf: Headers }): Promise<(ServedObject & { body?: ReadableStream }) | null>;
+  head(key: string): Promise<ServedObject | null>;
 };
 
 // workers-types の read には、min がない
@@ -100,7 +114,7 @@ export const readRange = (
     return BitArray$BitArray(value);
   });
 
-export const head = (bucket: Bucket, key: string): Promise<Outcome$<Found$>> =>
+export const head = (bucket: Bucket, key: string): Promise<Outcome$<Found$<Stored$>>> =>
   attempt(async () => {
     const stored = await bucket.head(key);
     return stored ? Found$Found(toStored(stored)) : Found$Missing();
@@ -137,4 +151,20 @@ export const remove = (bucket: Bucket, key: string): Promise<Outcome$<undefined>
   attempt(async () => {
     await bucket.delete(key);
     return undefined;
+  });
+
+const toObject = ({ httpEtag, size }: ServedObject) => Object$Object(httpEtag, size);
+
+export const download = (bucket: ReadOnlyBucket, key: string, ifNoneMatch: string): Promise<Outcome$<Download$>> =>
+  attempt(async () => {
+    const options = ifNoneMatch === "" ? undefined : { onlyIf: new Headers({ "if-none-match": ifNoneMatch }) };
+    const object = await bucket.get(key, options);
+    if (!object) return Download$NoObject();
+    return object.body ? Download$Opened(toObject(object), object.body) : Download$Unchanged(toObject(object));
+  });
+
+export const inspect = (bucket: ReadOnlyBucket, key: string): Promise<Outcome$<Found$<Object$>>> =>
+  attempt(async () => {
+    const object = await bucket.head(key);
+    return object ? Found$Found(toObject(object)) : Found$Missing();
   });

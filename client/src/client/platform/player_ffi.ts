@@ -1,26 +1,9 @@
 import { type BitArray, BitArray$BitArray, type List, List$Empty, List$NonEmpty } from "../../gleam.mjs";
 import { drawCaption } from "./caption.ts";
-import {
-  type OpenError$,
-  OpenError$Broken,
-  OpenError$TooManyFrames,
-  OpenError$TooManyPixels,
-  OpenError$TooNarrow,
-  OpenError$TooSlow,
-  OpenError$Unsupported,
-  OpenError$WorkerFailed,
-} from "./open_error.mjs";
-import { createPlayer, type Reason } from "./player.ts";
+import { type OpenError$, OpenError$TooSlow, OpenError$WorkerFailed } from "./open_error.mjs";
+import { createPlayer } from "./player.ts";
 
 export type PickedFile = File;
-
-const ERRORS: Record<Reason, () => OpenError$> = {
-  unsupported: OpenError$Unsupported,
-  broken: OpenError$Broken,
-  "too-many-pixels": OpenError$TooManyPixels,
-  "too-many-frames": OpenError$TooManyFrames,
-  "too-narrow": OpenError$TooNarrow,
-};
 
 const player = createPlayer({
   createWorker: () => new Worker(new URL("../image_worker.ts", import.meta.url), { type: "module" }),
@@ -85,12 +68,13 @@ export const reducesMotion = (): boolean => matchMedia("(prefers-reduced-motion:
 export function open(
   file: PickedFile,
   onOpened: (delays: List<number>) => undefined,
+  onRefused: (reason: string) => undefined,
   onFailed: (error: OpenError$) => undefined,
 ): undefined {
   player.open(file, (result) => {
     if (result.kind === "too-slow") return onFailed(OpenError$TooSlow());
     if (result.kind === "worker-failed") return onFailed(OpenError$WorkerFailed());
-    if (result.kind === "failed") return onFailed(ERRORS[result.reason]());
+    if (result.kind === "failed") return onRefused(result.reason);
     return onOpened(toList(result.delays));
   });
 }
