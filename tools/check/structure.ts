@@ -12,27 +12,8 @@ const ENTRIES = new Set([
 ]);
 // 入口のほかに TypeScript を置けるフォルダ
 const FOLDERS = ["client/src/client/gif/", "client/src/client/platform/", "server/src/server/platform/"];
-// まだ移していないので、チェックしないファイル。移してなくなっても、ここに残っていてよい
-const NOT_MOVED = new Set([
-  "client/src/client/caption.ts",
-  "client/src/client/color_table.ts",
-  "client/src/client/frames.ts",
-  "client/src/client/gif_reader.ts",
-  "client/src/client/gif_writer.ts",
-  "client/src/client/image_file.ts",
-  "client/src/client/player.ts",
-  "client/src/client/player_ffi.ts",
-  "server/src/server/clock_ffi.ts",
-  "server/src/server/database.ts",
-  "server/src/server/gif_ffi.ts",
-  "server/src/server/github.ts",
-  "server/src/server/image_records.ts",
-  "server/src/server/image_storage.ts",
-  "server/src/server/image_upload.ts",
-  "server/src/server/session.ts",
-  "server/src/server/session_records.ts",
-  "server/src/server/worker.ts",
-]);
+// まだ移していないので、チェックしないファイル
+const NOT_MOVED = new Set(["server/src/server/gif_ffi.ts"]);
 // パッケージの中で、import してよい相手。ここにないものからは、どれも import してよい
 const ALLOWED = new Map([
   ["client/gif", ["gif"]],
