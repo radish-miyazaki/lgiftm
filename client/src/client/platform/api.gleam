@@ -28,5 +28,6 @@ pub fn send(method: String, path: String, on_answered: fn(Answer) -> Nil) -> Nil
 pub fn post_gif(
   path: String,
   gif: GifFile,
-  on_answered: fn(Answer) -> Nil,
+  timeout_seconds timeout_seconds: Int,
+  on_answered on_answered: fn(Answer) -> Nil,
 ) -> Nil
