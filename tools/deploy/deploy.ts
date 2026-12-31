@@ -31,6 +31,8 @@ export type Options = {
   cloudflare: Cloudflare;
   // 指定したバージョンが応答するまで待つ。direct のときは、割合に関係なくそのバージョンを呼ぶ
   confirm: (expected: { id: string; commit?: string }, how: "direct" | "public") => Promise<void>;
+  // 割合に関係なく、指定したバージョンから公開中の画像を 1 枚読む。画像を返さない Worker にはない
+  confirmImage: ((id: string) => Promise<void>) | undefined;
   log: (message: string) => void;
 };
 
@@ -60,7 +62,7 @@ async function migrate(cloudflare: Cloudflare, database: string, log: Options["l
   if ((await cloudflare.pending(database)).length > 0) throw new Error("適用していない migration が残っている");
 }
 
-export async function deploy({ commit, database, cloudflare, confirm, log }: Options): Promise<Outcome> {
+export async function deploy({ commit, database, cloudflare, confirm, confirmImage, log }: Options): Promise<Outcome> {
   log("デプロイを始める");
   const previous = await cloudflare.current();
   log(`いまのバージョン: ${previous}`);
@@ -76,6 +78,12 @@ export async function deploy({ commit, database, cloudflare, confirm, log }: Opt
       { id, percentage: 0 },
     ]);
     await confirm({ id, commit }, "direct");
+    log("バージョンを確かめた");
+    // 画像が消えていても戻せるように、前のバージョンに戻した後には読まない
+    if (confirmImage) {
+      await confirmImage(id);
+      log("公開中の画像を読んだ");
+    }
     log("0% で確かめた");
     await cloudflare.place([{ id, percentage: 100 }]);
     // デプロイで設定が変わっていないかを見る

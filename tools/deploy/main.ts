@@ -7,7 +7,7 @@ import { setTimeout } from "node:timers/promises";
 import { type Api, createApi } from "../check-vulnerabilities/api.ts";
 import { checkBuild } from "./build.ts";
 import { createCloudflare, type Run } from "./cf.ts";
-import { chooseTarget, createConfirm } from "./confirm.ts";
+import { chooseSample, chooseTarget, createConfirm, createConfirmImage } from "./confirm.ts";
 import { deployAll, type Options } from "./deploy.ts";
 
 const STAGING = "lgiftm-api-staging";
@@ -77,12 +77,15 @@ try {
   const outcome = await deployAll(
     workers.map((worker) => {
       const isApi = worker.kind === "api";
-      const confirm = createConfirm({ ...chooseTarget(worker, process.env), worker, fetch, wait: setTimeout });
+      const target = { ...chooseTarget(worker, process.env), worker, fetch, wait: setTimeout };
+      const confirm = createConfirm(target);
+      const sample = chooseSample(worker);
       return {
         commit,
         database: worker.database,
         cloudflare: createCloudflare(worker.name, run, setTimeout),
         confirm: isRehearsal && isApi ? rehearse(confirm) : confirm,
+        confirmImage: sample && createConfirmImage(target, sample),
         log: (message) => console.log(`${worker.name}: ${message}`),
       };
     }),
