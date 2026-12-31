@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { createApi } from "../check-vulnerabilities/api.ts";
+import { EXCLUSIONS } from "../check-vulnerabilities/exclusions.ts";
 import { readVersions } from "../check-vulnerabilities/versions.ts";
 import { describeCommit } from "./commit.ts";
 import { send } from "./discord.ts";
@@ -29,7 +30,7 @@ async function createMessage(kind: string | undefined): Promise<string> {
     const paths = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).split("\0");
     const versions = readVersions(paths, (path) => readFileSync(join(ROOT, path), "utf8"));
     // 例外の内容に脆弱性の情報が含まれることがあるので、そのまま表示しない
-    return createWeekly(repository, versions, new Date(), createApi(options), options).catch(() => {
+    return createWeekly(repository, versions, EXCLUSIONS, new Date(), createApi(options), options).catch(() => {
       throw new Error("週 1 回のお知らせを作れなかった");
     });
   }
