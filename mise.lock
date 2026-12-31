@@ -25,20 +25,20 @@ url = "https://github.com/erlef/otp_builds/releases/download/OTP-29.2/otp-aarch6
 url_api = "https://api.github.com/repos/erlef/otp_builds/releases/assets/855122881"
 
 [[tools.gleam]]
-version = "1.19.2"
+version = "1.20.0"
 backend = "aqua:gleam-lang/gleam"
-specifiers = ["1.19.2"]
+specifiers = ["1.20.0"]
 
 [tools.gleam."platforms.linux-x64"]
-checksum = "sha256:2ba2afb66ca9f6dcc01a4a6e9169b6942963bad6483bec9571ddc078cfe6f41f"
-url = "https://github.com/gleam-lang/gleam/releases/download/v1.19.2/gleam-v1.19.2-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/gleam-lang/gleam/releases/assets/633423401"
+checksum = "sha256:e956f644dc0417c96bd4c950e76923b688c095966c44fc1a32444a93e96bf786"
+url = "https://github.com/gleam-lang/gleam/releases/download/v1.20.0/gleam-v1.20.0-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/gleam-lang/gleam/releases/assets/971582961"
 provenance = "github-attestations"
 
 [tools.gleam."platforms.macos-arm64"]
-checksum = "sha256:fa7c6113e162ab1d979f72e7dde3e907b87e4b30c518af178768e577d180324d"
-url = "https://github.com/gleam-lang/gleam/releases/download/v1.19.2/gleam-v1.19.2-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/gleam-lang/gleam/releases/assets/633423162"
+checksum = "sha256:2d61a3dcfadaebe6f8bf3c36e5d84b5adc2d8c1ced68a21c15050bdb75028202"
+url = "https://github.com/gleam-lang/gleam/releases/download/v1.20.0/gleam-v1.20.0-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/gleam-lang/gleam/releases/assets/971581812"
 provenance = "github-attestations"
 
 [[tools.node]]
