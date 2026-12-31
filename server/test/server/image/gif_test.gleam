@@ -15,17 +15,17 @@ const trailer = <<0x3b>>
 const first_frame = 32
 
 /// 最初のコマの画像データの位置。frame_head を使ったとき
-const first_data = 51
+const first_data = 63
 
 fn screen(width: Int, height: Int) -> BitArray {
   <<"GIF89a", width:16-little, height:16-little, 0, 0, 0>>
 }
 
-/// 画像データの前まで。カラーテーブルは付けない
+/// 画像データの前まで。カラーテーブルは 4 色
 fn frame_head(x: Int, y: Int, width: Int, height: Int) -> BitArray {
   <<
     0x21, 0xf9, 4, 4, 5:16-little, 0, 0, 0x2c, x:16-little, y:16-little,
-    width:16-little, height:16-little, 0, 2,
+    width:16-little, height:16-little, 0x81, 0:size(96), 2,
   >>
 }
 
@@ -100,12 +100,67 @@ pub fn skips_color_tables_test() {
     trailer:bits,
   >>
   assert check(global) == Ok(#(16, 16, 1))
-  let local =
-    with_frames(<<
-      0x21, 0xf9, 4, 4, 5:16-little, 0, 0, 0x2c, 0:32, 16:16-little,
-      16:16-little, flags, table:bits, 2, 2, 0x4c, 1, 0,
-    >>)
-  assert check(local) == Ok(#(16, 16, 1))
+}
+
+/// カラーテーブルが table_length バイトのコマ
+fn frame_with_table(flags: Int, table_length: Int, code_size: Int) -> BitArray {
+  let table = list.repeat(<<0xff>>, table_length) |> bit_array.concat
+  <<
+    0x21, 0xf9, 4, 4, 5:16-little, 0, 0, 0x2c, 0:32, 16:16-little, 16:16-little,
+    flags, table:bits, code_size, 2, 0x4c, 1, 0,
+  >>
+}
+
+pub fn requires_a_color_table_and_its_code_size_for_each_frame_test() {
+  // フラグの位置と、カラーテーブルの位置
+  let flags_at = first_frame + 17
+  let table_at = first_frame + 18
+  // フラグ、カラーテーブルの長さ、色の番号のビット数。真ん中の 4 ビットは、長さに関わらない
+  let tables = [
+    #(0x81, 12, 2),
+    #(0x82, 24, 3),
+    #(0x83, 48, 4),
+    #(0x84, 96, 5),
+    #(0x85, 192, 6),
+    #(0x86, 384, 7),
+    #(0x87, 768, 8),
+    #(0x89, 12, 2),
+    #(0xa1, 12, 2),
+    #(0xc1, 12, 2),
+  ]
+  list.each(tables, fn(table) {
+    let #(flags, length, bits) = table
+    use _, code_size <- int.range(0, 256, Nil)
+    let expected = case code_size == bits {
+      True -> Ok(#(16, 16, 1))
+      False -> Error(gif.UnexpectedByte(offset: table_at + length))
+    }
+    assert check(with_frames(frame_with_table(flags, length, code_size)))
+      == expected
+    Nil
+  })
+  // カラーテーブルがないコマと、2 色のコマ
+  use #(flags, length) <- list.each([
+    #(0x00, 0),
+    #(0x01, 0),
+    #(0x07, 0),
+    #(0x41, 0),
+    #(0x80, 6),
+  ])
+  use code_size <- list.each([0, 1, 2, 8, 9, 255])
+  assert check(with_frames(frame_with_table(flags, length, code_size)))
+    == Error(gif.UnexpectedByte(offset: flags_at))
+}
+
+pub fn requires_a_color_table_and_its_code_size_after_the_first_frame_test() {
+  let first = small_frame()
+  let second = first_frame + bit_array.byte_size(first)
+  let check = fn(frame) { check(with_frames(<<first:bits, frame:bits>>)) }
+  assert check(frame_with_table(0x82, 24, 3)) == Ok(#(16, 16, 2))
+  assert check(frame_with_table(0x00, 0, 2))
+    == Error(gif.UnexpectedByte(offset: second + 17))
+  assert check(frame_with_table(0x82, 24, 2))
+    == Error(gif.UnexpectedByte(offset: second + 42))
 }
 
 pub fn rejects_other_files_test() {
@@ -220,7 +275,9 @@ pub fn requires_an_infinite_loop_test() {
 pub fn requires_a_graphic_control_and_an_image_for_each_frame_test() {
   let check = fn(blocks) { check(with_frames(blocks)) }
   let control = <<0x21, 0xf9, 4, 4, 5:16-little, 0, 0>>
-  let image = <<0x2c, 0:32, 16:16-little, 16:16-little, 0, 2, 2, 0x4c, 1, 0>>
+  let image = <<
+    0x2c, 0:32, 16:16-little, 16:16-little, 0x81, 0:size(96), 2, 2, 0x4c, 1, 0,
+  >>
   assert check(<<control:bits, image:bits>>) == Ok(#(16, 16, 1))
   assert check(image) == Error(gif.UnexpectedByte(offset: first_frame))
   assert check(<<control:bits, control:bits, image:bits>>)
