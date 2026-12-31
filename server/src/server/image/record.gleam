@@ -364,7 +364,7 @@ pub fn abandon(
   let abandoned_before = "?1 - " <> int.to_string(abandon_seconds)
   let statement =
     Statement("UPDATE images SET state = 'deleting', state_changed_at = ?1
-       WHERE EXISTS (SELECT 1 FROM health WHERE health.last_run_at >= ?3) AND id IN (
+       WHERE " <> is_cleanable(last_run: "?3") <> " AND id IN (
          SELECT id FROM images
          WHERE state = 'preparing' AND state_changed_at <= " <> abandoned_before <> "
            AND (run_started_at IS NULL OR run_started_at <= " <> abandoned_before <> ")
@@ -385,6 +385,29 @@ pub fn find_deleting(
   read_ids(database, statement)
 }
 
+/// ids のうち、行がまだ削除中で、削除を始めてから時間のたったものだけを、ids の順に返す。
+/// 片付けの日時が last_run より古くなっていれば、1 つも返さない
+pub fn confirm_deleting(
+  database: Database,
+  ids: List(ImageId),
+  last_run last_run: Int,
+  now now: Int,
+) -> Promise(Result(List(ImageId), BatchError)) {
+  let statement =
+    Statement(
+      "SELECT id "
+        <> among_ids(now: "?2")
+        <> " AND "
+        <> is_cleanable(last_run: "?3"),
+      [ids_value(ids), Integer(now), Integer(last_run)],
+    )
+  let decoder = decode.at([0], decode.list(decode.at(["id"], decode.string)))
+  use found <- promise.map(d1.batch(database, [statement], decoder))
+  use found <- result.map(found)
+  use id <- list.filter(ids)
+  list.contains(found, image_id.to_string(id))
+}
+
 /// ids の行のうち、削除を始めてから時間のたったものを消し、合計から引く。消した行の数を返す。
 /// 全部の bucket から消し終えた画像だけを渡す
 pub fn finish_deleting(
@@ -392,12 +415,8 @@ pub fn finish_deleting(
   ids: List(ImageId),
   now now: Int,
 ) -> Promise(Result(Int, BatchError)) {
-  let target =
-    "FROM images WHERE id IN (SELECT value FROM json_each(?1)) AND "
-    <> is_delete_due(now: "?2")
-  // 1 つの文に渡せる値の数には上限があるので、1 つの値にまとめる
-  let ids = json.array(ids, fn(id) { json.string(image_id.to_string(id)) })
-  let values = [Text(json.to_string(ids)), Integer(now)]
+  let target = among_ids(now: "?2")
+  let values = [ids_value(ids), Integer(now)]
   let statements = [
     // 合計がずれていても行を消せるように、0 より小さくしない
     Statement(
@@ -420,6 +439,13 @@ fn id_value(id: ImageId) -> Value {
   Text(image_id.to_string(id))
 }
 
+// 1 つの文に渡せる値の数には上限があるので、1 つの値にまとめる
+fn ids_value(ids: List(ImageId)) -> Value {
+  json.array(ids, fn(id) { json.string(image_id.to_string(id)) })
+  |> json.to_string
+  |> Text
+}
+
 fn read_ids(
   database: Database,
   statement: Statement,
@@ -440,6 +466,17 @@ fn has_rows() -> Decoder(Bool) {
 // SQL の式。日時を、日本時間の日付にする
 fn day(now: String) -> String {
   "date(" <> now <> ", 'unixepoch', '+9 hours')"
+}
+
+// SQL の一部。?1 に入れた ID の行のうち、消してよいもの
+fn among_ids(now now: String) -> String {
+  "FROM images WHERE id IN (SELECT value FROM json_each(?1)) AND "
+  <> is_delete_due(now:)
+}
+
+// SQL の式。片付けを始めた後で、その日時が last_run より古く書き換えられていないか
+fn is_cleanable(last_run last_run: String) -> String {
+  "EXISTS (SELECT 1 FROM health WHERE health.last_run_at >= " <> last_run <> ")"
 }
 
 // SQL の式。削除を始めてから時間がたち、行を消してよいか
