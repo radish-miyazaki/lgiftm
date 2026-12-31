@@ -25,6 +25,8 @@ const DOCUMENT_EXTENSIONS = setOf(
     "zip tar gz tgz bz2 xz zst 7z rar jar br lz4 dmg iso patch diff bak orig",
 );
 const DOCUMENT_FOLDERS = setOf("doc docs document documents documentation adr adrs design designs draft drafts memo memos notes rfc rfcs spec specs wiki");
+// ツールが作るフォルダ。.gitignore にあるものと同じ
+const GENERATED_FOLDERS = setOf("build node_modules .cloudflare");
 const MAX_SHOWN = 20;
 
 const allow = JSON.parse(readFileSync(join(import.meta.dirname, "allowlist.json"), "utf8")) as Allowlist;
@@ -51,6 +53,7 @@ function checkPath({ path, mode, blob, deleted }: Change): string | undefined {
   const folders = path.toLowerCase().split("/");
   const [, ...extensions] = folders.pop()!.split(".");
   if (folders.some((f) => DOCUMENT_FOLDERS.has(f))) return "文書のフォルダは許可リストにない";
+  if (folders.some((f) => GENERATED_FOLDERS.has(f))) return "ツールが作るフォルダには置けない";
   if (isListed(path)) return undefined;
   if (extensions.length === 0 || extensions.some((e) => DOCUMENT_EXTENSIONS.has(e))) return "文書か画像かアーカイブの形式で、許可リストにない";
   return folders[0] !== ".claude" && allow.extensions.includes(extensions.at(-1)!) ? undefined : "許可リストにない形式";
