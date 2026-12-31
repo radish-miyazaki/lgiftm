@@ -14,7 +14,7 @@ import {
 import { buckets } from "./image/delete.mjs";
 import { Destination$Destination } from "./image/publish_request.mjs";
 import { finish, Steps$Steps, start } from "./image/publish_steps.mjs";
-import { check_range, copy, Steps$Steps as UploadSteps$Steps } from "./image/upload.mjs";
+import { check, check_range, copy, Steps$Steps as UploadSteps$Steps } from "./image/upload.mjs";
 import { seconds } from "./platform/clock.mjs";
 import type { Database } from "./platform/d1.ts";
 import { toResponse } from "./platform/http.ts";
@@ -69,7 +69,7 @@ export class PublishFinish extends WorkerEntrypoint<Env> {
     const { DATABASE, UPLOADS, IMAGES } = this.env;
     const { UploadSteps } = this.ctx.exports;
     const steps = UploadSteps$Steps(
-      (input) => UploadSteps.checkRange(input),
+      (input) => UploadSteps.check(input),
       (input) => UploadSteps.copy(input),
     );
     const output = finish(DATABASE, input, UPLOADS, IMAGES, steps, seconds);
@@ -79,12 +79,19 @@ export class PublishFinish extends WorkerEntrypoint<Env> {
 }
 
 export class UploadSteps extends WorkerEntrypoint<Env> {
-  async checkRange(input: string): Promise<string> {
-    return check_range(this.env.UPLOADS, input);
+  async check(input: string): Promise<string> {
+    const { UploadRanges } = this.ctx.exports;
+    return check(input, (input) => UploadRanges.check(input));
   }
 
   async copy(input: string): Promise<string> {
     return copy(this.env.UPLOADS, this.env.IMAGES, input);
+  }
+}
+
+export class UploadRanges extends WorkerEntrypoint<Env> {
+  async check(input: string): Promise<string> {
+    return check_range(this.env.UPLOADS, input);
   }
 }
 

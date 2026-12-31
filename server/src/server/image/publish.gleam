@@ -57,7 +57,8 @@ pub type Run {
 
 /// 画像を公開用に置く処理。検査前の bucket にある GIF を確かめてから公開用の bucket に置き、確かめた GIF を返す。
 /// 公開用の bucket に写す前に check_run を呼び、断られたら、写さずに Interrupted を返す。
-/// 検査前の画像を消す前にも check_run を呼び、断られたら、消さずに残す。このときは、置いた結果をそのまま返す
+/// 検査前の画像は、置けたときと、Interrupted か StoreFailed を返すときは、残す。
+/// InvalidGif、SizeMismatch、ImageExists を返すときは消す。その前にも check_run を呼び、断られたら残すが、返す理由は同じ
 pub type Store =
   fn(ImageId, record.Request, fn() -> Promise(Result(Nil, CompletionError))) ->
     Promise(Result(Gif, StoreError))

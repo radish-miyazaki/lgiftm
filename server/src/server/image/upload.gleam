@@ -1,5 +1,6 @@
 //// GIF を検査前の bucket に置き、範囲ごとに確かめてから、公開用の bucket に写す。
-//// 1 回の実行で使える CPU 時間は短いので、Worker が自分を呼び、範囲ごとに別の実行で確かめる
+//// 1 回の実行で使える CPU 時間は短いので、Worker が自分を呼び、範囲ごとに別の実行で確かめる。
+//// 範囲を順に呼ぶところも、発行を終える実行と分けて、1 つの実行が呼ぶ数を減らす
 
 import core/image_id.{type ImageId}
 import gleam/bool
@@ -8,7 +9,7 @@ import gleam/dynamic/decode.{type Decoder}
 import gleam/int
 import gleam/json.{type Json}
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import server/delivery
 import server/image/gif.{type Gif, type GifError, type Progress}
@@ -42,8 +43,8 @@ pub fn key(id: ImageId) -> String {
 
 pub type Steps {
   Steps(
-    /// 別の実行で、このモジュールの関数 check_range を呼ぶ
-    check_range: Step,
+    /// 別の実行で、このモジュールの関数 check を呼ぶ
+    check: Step,
     /// 別の実行で、このモジュールの関数 copy を呼ぶ
     copy: Step,
   )
@@ -68,7 +69,8 @@ pub fn put(
 
 /// 検査前の画像を確かめて、公開用に写す処理を作る。now は、呼んだ時点の、1970 年からの秒数（UTC）を返す関数。
 /// 返す関数に渡す request の bytes には、確かめ済みの Content-Length の値を入れる。
-/// R2 か自分の呼び出しが失敗すると、検査前の画像は残るが、同じ ID で送り直すと置き換わる
+/// 置けたら、検査前の画像は残るので、公開中にしてから delete で消す。
+/// R2 か自分の呼び出しが失敗したときも残るが、同じ ID で送り直すと置き換わる
 pub fn store(
   upload: Upload,
   uploads uploads: Bucket,
@@ -87,11 +89,13 @@ pub fn store(
       now,
     ))
     case result {
+      // 公開中にできなければ、送り直しに使われるかもしれないので、残す
+      Ok(_) -> promise.resolve(result)
       // 途中の失敗か、別の実行が使っているかもしれないので、残す
       Error(StoreFailed(reason: _)) | Error(Interrupted(error: _)) ->
         promise.resolve(result)
-      Ok(_) | Error(InvalidGif) | Error(SizeMismatch) | Error(ImageExists) -> {
-        use Nil <- promise.map(delete_upload(uploads, upload.key, check_run))
+      Error(InvalidGif) | Error(SizeMismatch) | Error(ImageExists) -> {
+        use Nil <- promise.map(delete_refused(upload, uploads, check_run))
         result
       }
     }
@@ -117,15 +121,12 @@ fn check_and_copy(
     when: size != request.bytes,
     return: promise.resolve(Error(SizeMismatch)),
   )
-  use progress <- promise.try(check_all(upload, gif.start, steps))
-  use gif <- promise.try(
-    gif.finish(progress, size)
-    |> result.map_error(fn(error) {
-      log_invalid(error)
-      InvalidGif
-    })
-    |> promise.resolve,
-  )
+  use progress <- promise.try(call(
+    steps.check,
+    upload_to_json(upload),
+    decode.optional(progress_decoder()),
+  ))
+  use gif <- promise.try(promise.resolve(finish_checking(progress, size)))
   use Nil <- promise.try(check_run() |> promise.map_error(Interrupted))
   use is_copied <- promise.try(call(
     steps.copy,
@@ -148,25 +149,21 @@ fn check_and_copy(
   }
 }
 
-fn check_all(
-  upload: Upload,
-  progress: Progress,
-  steps: Steps,
-) -> Promise(Result(Progress, StoreError)) {
-  case progress.offset < upload.stored.size {
-    False -> promise.resolve(Ok(progress))
-    True -> {
-      let input = check_to_json(Check(upload:, progress:))
-      use next <- promise.try(call(
-        steps.check_range,
-        input,
-        decode.optional(progress_decoder()),
-      ))
-      case next {
-        Some(next) -> check_all(upload, next, steps)
-        None -> promise.resolve(Error(InvalidGif))
+fn finish_checking(
+  progress: Option(Progress),
+  size: Int,
+) -> Result(Gif, StoreError) {
+  case progress {
+    // 理由は、範囲を確かめた実行がログに書いている
+    None -> Error(InvalidGif)
+    Some(progress) ->
+      case gif.finish(progress, size) {
+        Ok(gif) -> Ok(gif)
+        Error(error) -> {
+          log_invalid(error)
+          Error(InvalidGif)
+        }
       }
-    }
   }
 }
 
@@ -179,21 +176,24 @@ fn metadata(request: record.Request, now: Int) -> List(#(String, String)) {
   ]
 }
 
-// 残っても公開されず、後で片付けられるので、消せなくても結果は変えない
-fn delete_upload(
+/// 検査前の画像を消す。別の実行が使っていないと分かってから呼ぶ。公開中になった画像の分は、もう使われない。
+/// 残っても公開されず、後で片付けられるので、消せなくてもログに書くだけにする
+pub fn delete(upload: Upload, from uploads: Bucket) -> Promise(Nil) {
+  use deleted <- promise.map(r2.delete(uploads, upload.key))
+  case deleted {
+    Ok(Nil) -> Nil
+    Error(reason) -> log.error("検査前の画像を消せない", reason)
+  }
+}
+
+fn delete_refused(
+  upload: Upload,
   uploads: Bucket,
-  key: String,
   check_run: CheckRun,
 ) -> Promise(Nil) {
   use checked <- promise.chain(check_run())
   case checked {
-    Ok(Nil) -> {
-      use deleted <- promise.map(r2.delete(uploads, key))
-      case deleted {
-        Ok(Nil) -> Nil
-        Error(reason) -> log.error("検査前の画像を消せない", reason)
-      }
-    }
+    Ok(Nil) -> delete(upload, from: uploads)
     Error(CompletionFailed(error:)) -> {
       log.error("検査前の画像を消してよいか分からない", d1.describe(error))
       promise.resolve(Nil)
@@ -202,6 +202,35 @@ fn delete_upload(
     | Error(Deleted)
     | Error(PermissionLost)
     | Error(PublishingStopped) -> promise.resolve(Nil)
+  }
+}
+
+/// 先頭から範囲ごとに、最後まで確かめる。check_range は、別の実行で、同じ名前の関数を呼ぶ
+pub fn check(input: String, check_range check_range: Step) -> Promise(String) {
+  use upload <- step.answer(input, upload_decoder())
+  use checked <- promise.map(check_rest(upload, gif.start, check_range))
+  result.map(checked, json.nullable(_, progress_to_json))
+}
+
+// progress の続きを確かめる。形が違えば None を返す
+fn check_rest(
+  upload: Upload,
+  progress: Progress,
+  check_range: Step,
+) -> Promise(Result(Option(Progress), String)) {
+  case progress.offset < upload.stored.size {
+    False -> promise.resolve(Ok(Some(progress)))
+    True -> {
+      use next <- promise.try(step.call(
+        check_range,
+        check_to_json(Check(upload:, progress:)),
+        decode.optional(progress_decoder()),
+      ))
+      case next {
+        Some(next) -> check_rest(upload, next, check_range)
+        None -> promise.resolve(Ok(None))
+      }
+    }
   }
 }
 
