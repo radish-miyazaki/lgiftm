@@ -68,6 +68,8 @@ jobs:
           for package in core client server; do
             (cd "$package" && gleam deps download)
           done
+      - name: ダウンロードした Gleam の依存が、manifest.toml にあるものと同じかをチェックする
+        run: node tools/check/main.ts downloads "$HOME/.cache/gleam/hex/hexpm/packages"
       - name: ビルドする
         run: |
           for package in client server; do

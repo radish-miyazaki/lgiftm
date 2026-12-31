@@ -2,7 +2,7 @@
 // まだ対応していない脆弱性が入るので、Discord だけに送り、ログには出さない。
 import type { Api, Options } from "../check-vulnerabilities/api.ts";
 import { checkVulnerabilities } from "../check-vulnerabilities/check.ts";
-import { EXCLUSIONS } from "../check-vulnerabilities/exclusions.ts";
+import type { Exclusion } from "../check-vulnerabilities/judge.ts";
 import type { readVersions } from "../check-vulnerabilities/versions.ts";
 import { checkReleases } from "./releases.ts";
 
@@ -35,13 +35,14 @@ function section(title: string, lines: string[]): string[] {
 export async function createWeekly(
   repository: string,
   versions: ReturnType<typeof readVersions>,
+  exclusions: Exclusion[],
   today: Date,
   api: Api,
   options: Options,
 ): Promise<string> {
   const [daily, results, releases] = await Promise.all([
     describeDaily(repository, api, today),
-    checkVulnerabilities(versions, EXCLUSIONS, today, options),
+    checkVulnerabilities(versions, exclusions, today, options),
     checkReleases(versions.targets, api, today),
   ]);
   const problems = results.filter(({ status }) => status !== "成功");

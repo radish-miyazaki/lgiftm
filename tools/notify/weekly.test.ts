@@ -104,11 +104,19 @@ test("毎日のチェックの最後の実行を知らせ、止まっていれ�
 
 test("調べられないものがあっても、お知らせを作る", async () => {
   const none = options({});
-  const text = await createWeekly("o/r", { targets: [], unread: [] }, TODAY, createApi(none), none);
+  const text = await createWeekly("o/r", { targets: [], unread: [] }, [], TODAY, createApi(none), none);
   assert.match(text, /^\*\*週 1 回のお知らせ\*\*\n⚠️ 毎日/);
   assert.match(text, /⚠️ npm（0 件）: 調べられなかった/);
   assert.match(text, /見つかった脆弱性: なし/);
   assert.match(text, /新しいバージョン（公開から 7 日以上）: なし$/);
+});
+
+test("渡した除外の書き方が違えば、お知らせに入れる", async () => {
+  const none = options({});
+  const exclusions = [{ id: "CVE-2000-1111", expires: "2000/01/31" }];
+  const text = await createWeekly("o/r", { targets: [], unread: [] }, exclusions, TODAY, createApi(none), none);
+  assert.match(text, /⚠️ 除外（1 件）: 対応が必要/);
+  assert.match(text, /- CVE-2000-1111: ID か期限の書き方が違う/);
 });
 
 // 別のプロセスで、fetch を差し替えて main.ts を実行する。sent.json は、Discord に送った内容

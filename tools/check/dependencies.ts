@@ -14,21 +14,25 @@ const ALLOWED = new Set([
 // リポジトリの中のパッケージ
 const LOCAL = new Map([["core", "../core"]]);
 
-type Package = { requirements: string[]; source: string; path: string | undefined };
+// checksum は、配布されたファイルの SHA-256
+type Package = { requirements: string[]; source: string; path: string | undefined; checksum: string | undefined };
 
 const PACKAGE =
-  /^\s*\{ name = "(\w+)", .*\brequirements = \[([^\]]*)\], .*\bsource = "(\w+)"(?:, path = "([^"]*)")?.*\},?$/;
+  /^\s*\{ name = "(\w+)", .*\brequirements = \[([^\]]*)\], .*\bsource = "(\w+)"(?:, path = "([^"]*)")?(?:, outer_checksum = "([0-9A-F]{64})")?.*\},?$/;
 
 // manifest.toml は gleam が生成するので、1 行に 1 つのパッケージがある
-function readManifest(manifest: string): { packages: Map<string, Package>; unread: string[] } {
+export function readManifest(manifest: string): { packages: Map<string, Package>; unread: string[] } {
   const list = /^packages = \[\n([^]*?)^\]/m.exec(manifest)?.[1];
   const packages = new Map<string, Package>();
   if (list === undefined) return { packages, unread: ["packages がない"] };
   const unread: string[] = [];
   for (const line of list.split("\n").filter((text) => text.trim() !== "")) {
-    const [, name, requirements, source, path] = PACKAGE.exec(line) ?? [];
+    const [, name, requirements, source, path, checksum] = PACKAGE.exec(line) ?? [];
     if (!name || requirements === undefined || !source) unread.push(line.trim());
-    else packages.set(name, { requirements: [...requirements.matchAll(/"(\w+)"/g)].map(([, n]) => n!), source, path });
+    else {
+      const names = [...requirements.matchAll(/"(\w+)"/g)].map(([, n]) => n!);
+      packages.set(name, { requirements: names, source, path, checksum });
+    }
   }
   return { packages, unread };
 }
