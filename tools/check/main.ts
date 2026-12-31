@@ -3,6 +3,7 @@
 //   node tools/check/main.ts fast                    フォーマット、ビルド、型、秘密情報、実行時の依存、SQL、mise のバージョン、ファイルの置き場所と import の向き
 //   node tools/check/main.ts full                    fast のすべてとテスト
 //   node tools/check/main.ts commits <head> [<除外する commit>...]   途中の commit に、秘密情報と大きすぎるファイルがなく、merge した migration が変わっていないか
+//   node tools/check/main.ts downloads <gleam の保存先>   ダウンロードした Gleam の依存が、HEAD の manifest.toml にあるものと同じか。CI だけで使う
 import { spawn } from "node:child_process";
 import { existsSync, globSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -17,6 +18,7 @@ import {
 } from "./boundary.ts";
 import { checkCommits, checkWorkingFiles, workingFiles } from "./contents.ts";
 import { checkGleamPackages, checkImports, checkNpmPackages } from "./dependencies.ts";
+import { checkDownloads } from "./downloads.ts";
 import { branchPoints, checkMergedMigrations, checkMigrations } from "./migrations.ts";
 import { checkMise } from "./mise.ts";
 import { checkStructure } from "./structure.ts";
@@ -184,16 +186,21 @@ async function runSteps(steps: Step[]): Promise<boolean> {
   return isOk;
 }
 
-const [mode, tip, ...known] = process.argv.slice(2);
-if (mode === "commits" && tip) {
+const [mode, target, ...known] = process.argv.slice(2);
+if (mode === "commits" && target) {
   const problems = [
-    ...checkCommits(ROOT, tip, known),
-    ...checkMergedMigrations(ROOT, tip, branchPoints(ROOT, tip, known)),
+    ...checkCommits(ROOT, target, known),
+    ...checkMergedMigrations(ROOT, target, branchPoints(ROOT, target, known)),
   ];
+  for (const problem of problems) console.error(problem);
+  process.exitCode = problems.length === 0 ? 0 : 1;
+} else if (mode === "downloads" && target) {
+  const { count, problems } = checkDownloads(ROOT, PACKAGES, target);
+  if (problems.length === 0) console.log(`ダウンロードした Gleam の依存 ${count} 個は、manifest.toml と同じ`);
   for (const problem of problems) console.error(problem);
   process.exitCode = problems.length === 0 ? 0 : 1;
 } else if (mode === "fast" || mode === "full") {
   process.exitCode = (await runSteps(stepsOf(mode))) ? 0 : 1;
 } else {
-  throw new Error("fast、full、commits <head> のどれかを指定する");
+  throw new Error("fast、full、commits <head>、downloads <gleam の保存先> のどれかを指定する");
 }

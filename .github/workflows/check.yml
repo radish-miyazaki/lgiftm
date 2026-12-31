@@ -58,6 +58,8 @@ jobs:
           manifests=(core/manifest.toml client/manifest.toml server/manifest.toml)
           git ls-files --error-unmatch "${manifests[@]}"
           git diff --exit-code -- "${manifests[@]}"
+      - name: ダウンロードした Gleam の依存が、manifest.toml にあるものと同じかをチェックする
+        run: node tools/check/main.ts downloads "$HOME/.cache/gleam/hex/hexpm/packages"
       - name: 途中の commit をチェックする
         if: github.event_name == 'pull_request'
         run: node tools/check/main.ts commits HEAD^2 HEAD^1
