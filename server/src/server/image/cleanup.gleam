@@ -9,6 +9,7 @@ import server/image/last_run.{type Checked}
 import server/image/record
 import server/image/upload
 import server/platform/d1.{type BatchError, type Database}
+import server/platform/log
 import server/platform/promise.{type Promise}
 import server/platform/r2.{type Bucket, Listed}
 
@@ -87,19 +88,35 @@ pub fn finish_deleting(
 }
 
 /// 組の画像を bucket から消し直してから、行を消す。count は、行まで消した枚数。
-/// 削除中かどうかは確かめずに消すので、finish_deleting が D1 で見つけた画像だけを渡す
+/// 探してからこの実行が始まるまでに、行が変わることも、運営者が片付けを止めることもあるので、
+/// 先に D1 で確かめ直し、消してよいと言えない画像は、消さずに飛ばして、ID をログに書く
 pub fn finish_group(
   database: Database,
   ids: List(ImageId),
   from buckets: Buckets,
   checked checked: Checked,
 ) -> Promise(Progress) {
-  use Erased(ids:, failures:) <- promise.chain(erase(ids, buckets))
+  let now = last_run.now(checked)
+  use confirmed <- promise.chain(record.confirm_deleting(
+    database,
+    ids,
+    last_run: last_run.last_run(checked),
+    now:,
+  ))
+  use Erased(ids:, failures:) <- promise.chain(case confirmed {
+    Ok(confirmed) -> {
+      log_skipped(ids, confirmed)
+      erase(confirmed, buckets)
+    }
+    Error(error) -> {
+      let failure = join_ids(ids) <> ": " <> describe("消してよいか分からない", error)
+      promise.resolve(Erased(ids: [], failures: [failure]))
+    }
+  })
   // 行を消すと、残った画像を見つけられなくなるので、消し終えた画像の行だけを消す
   case ids {
     [] -> promise.resolve(Progress(count: 0, failures:))
     ids -> {
-      let now = last_run.now(checked)
       use finished <- promise.map(record.finish_deleting(database, ids, now:))
       case finished {
         // 重なって動いた別の回が先に消した行は、数に入らない
@@ -156,6 +173,18 @@ fn split(
 type Erased {
   // ids には、全部の bucket から消し終えた画像だけを、消した順に入れる
   Erased(ids: List(ImageId), failures: List(String))
+}
+
+// 行がなくなっていると、後から D1 で探せないので、ID を残す
+fn log_skipped(ids: List(ImageId), confirmed: List(ImageId)) -> Nil {
+  let skipped = {
+    use id <- list.filter(ids)
+    !list.contains(confirmed, id)
+  }
+  case skipped {
+    [] -> Nil
+    _ -> log.info("消さずに飛ばした", join_ids(skipped))
+  }
 }
 
 // 1 枚ずつ順に、全部の bucket から消す。1 枚が失敗しても、残りを続ける
