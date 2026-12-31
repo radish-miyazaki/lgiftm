@@ -21,7 +21,7 @@ pub type GifError {
   Truncated
   /// トレーラーより後ろにバイトがある
   TrailingData
-  /// エディタが書き出すブロックの並びと違う。offset は、違っていたバイトの位置
+  /// エディタが書き出す形と違う。offset は、違っていたバイトの位置
   UnexpectedByte(offset: Int)
   /// 論理画面に収まらないか、幅か高さが 0 のコマ。index は 0 から数える
   InvalidFrameArea(index: Int)
