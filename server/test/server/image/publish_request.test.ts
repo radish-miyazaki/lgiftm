@@ -85,16 +85,17 @@ async function create(context: TestContext) {
 
 test("公開した GIF の URL を返し、送り直しても 1 枚と数える", async (t) => {
   const { publish, exec, uploads, images } = await create(t);
-  const { checkRange, copy } = entrypoints.UploadSteps.prototype;
+  const { UploadSteps, UploadRanges } = entrypoints;
   const steps = [
-    t.mock.method(entrypoints.UploadSteps.prototype, "checkRange", checkRange),
-    t.mock.method(entrypoints.UploadSteps.prototype, "copy", copy),
+    t.mock.method(UploadSteps.prototype, "check", UploadSteps.prototype.check),
+    t.mock.method(UploadRanges.prototype, "check", UploadRanges.prototype.check),
+    t.mock.method(UploadSteps.prototype, "copy", UploadSteps.prototype.copy),
   ];
   const first = await publish();
   // 確かめる処理と写す処理は、自分を呼んで、別の実行で動かす
   assert.deepEqual(
     steps.map(({ mock }) => mock.callCount()),
-    [1, 1],
+    [1, 1, 1],
   );
   assert.equal(first.status, 200);
   assert.match(first.body.url, /^https:\/\/images\.screen\.example\/i\/[a-z0-9]{26}\.gif$/);
@@ -239,14 +240,51 @@ test("R2 が失敗したら、理由をログだけに書き、同じ番号で�
   assert.equal((await publish()).status, 200);
 });
 
+test("写した後で公開中にできなければ、検査前の画像を残し、許可が戻ってから送り直すと公開する", async (t) => {
+  const environment = await create(t);
+  const { publish, exec, uploads, images } = environment;
+  const { prototype } = entrypoints.UploadSteps;
+  const { copy } = prototype;
+  t.mock.method(prototype, "copy", async function (this: object, input: string) {
+    const output = await Reflect.apply(copy, this, [input]);
+    await exec("UPDATE accounts SET is_allowed = 0");
+    return output;
+  });
+  const { status, body } = await publish();
+  assert.deepEqual([status, body], [403, { error: "not-allowed" }]);
+  assert.deepEqual([images.size, uploads.size], [1, 1]);
+  assert.deepEqual(await exec("SELECT state, run FROM images"), [{ state: "preparing", run: null }]);
+  t.mock.restoreAll();
+  await exec("UPDATE accounts SET is_allowed = 1");
+  await assertPublishedOnce(environment);
+});
+
+test("断る画像でも、確かめている間に別の実行に引き継がれていたら、検査前の画像を残す", async (t) => {
+  const { publish, exec, uploads, images } = await create(t);
+  t.mock.method(entrypoints.UploadSteps.prototype, "check", async () => {
+    await exec("UPDATE images SET run = 'other'");
+    return '{"done":null}';
+  });
+  const { status, body } = await publish();
+  assert.deepEqual([status, body], [422, { error: "invalid-gif" }]);
+  assert.deepEqual([images.size, uploads.size], [0, 1]);
+  assert.deepEqual(await exec("SELECT state, run FROM images"), [{ state: "preparing", run: "other" }]);
+});
+
+test("公開中にした後で、検査前の画像を消せなくても、URL を返す", async (t) => {
+  const { publish, env, exec, uploads, log } = await create(t);
+  env.UPLOADS = { ...env.UPLOADS, delete: () => Promise.reject(new Error("R2 につながらない")) };
+  assert.equal((await publish()).status, 200);
+  assert.deepEqual(log(), [["検査前の画像を消せない", "Error: R2 につながらない"]]);
+  assert.equal(uploads.size, 1);
+  assert.deepEqual(await exec("SELECT state FROM images"), [{ state: "published" }]);
+});
+
 test("確かめる範囲が 2 つに分かれる GIF も、公開する", async (t) => {
   const { publish, exec, images } = await create(t);
   await exec("UPDATE settings SET total_bytes_limit = 2000000");
-  const checkRange = t.mock.method(
-    entrypoints.UploadSteps.prototype,
-    "checkRange",
-    entrypoints.UploadSteps.prototype.checkRange,
-  );
+  const { prototype } = entrypoints.UploadRanges;
+  const checkRange = t.mock.method(prototype, "check", prototype.check);
   assert.equal((await publish({ bytes: LARGE_GIF })).status, 200);
   assert.equal(checkRange.mock.callCount(), 2);
   assert.ok([...images.values()].every(({ bytes }) => Buffer.from(bytes).equals(LARGE_GIF)));
@@ -415,12 +453,13 @@ test("自分を呼んだ結果の形が違えば、公開したことにせず�
 });
 
 test("渡された値の形が違えば、D1 も bucket も使わずに失敗を返す", async () => {
-  const context = { waitUntil() {}, exports: { UploadSteps: {} } };
+  const context = { waitUntil() {}, exports: { UploadSteps: {}, UploadRanges: {} } };
   const env = createEnv(BROKEN_DATABASE);
   const failed = JSON.stringify({ failed: "自分を呼んだ値の形が違う" });
   for (const input of ["", "{}", '{"request":{}}']) {
     assert.equal(await Reflect.construct(entrypoints.PublishStart, [context, env]).start(input), failed);
     assert.equal(await Reflect.construct(entrypoints.PublishFinish, [context, env]).finish(input), failed);
+    assert.equal(await Reflect.construct(entrypoints.UploadSteps, [context, env]).check(input), failed);
   }
 });
 
@@ -456,12 +495,15 @@ function pause(env: ReturnType<typeof createEnv>, stop: number) {
 }
 
 test("終える実行が、どこで止まってから遅れて動いても、同じ番号の画像を 1 枚だけ公開する", async (t) => {
-  // 確かめる範囲を読む、続けてよいかを聞く、写すために読む、写す、消してよいかを聞く、消す、公開中にする
-  const steps = 7;
+  // 確かめる範囲を読む、続けてよいかを聞く、写すために読む、写す、公開中にする、検査前の画像を消す
+  const steps = 6;
   // 遅れた実行が動き出す時期。送り直す前、送り直した本文を置いた後、送り直した分を公開した後
   for (const timing of ["before", "during", "after"] as const) {
     for (let stop = 1; stop <= steps; stop++) {
       const label = `${timing} ${stop}`;
+      const isPublished = stop === steps;
+      // もう公開中なので、送り直しても、本文を置かない
+      if (isPublished && timing === "during") continue;
       const environment = await create(t);
       const { env, exec, publish, uploads, images } = environment;
       const paused = pause(env, stop);
@@ -469,7 +511,8 @@ test("終える実行が、どこで止まってから遅れて動いても、�
       replaceFirst(t, "finish", async (call, input) => {
         const context = { waitUntil() {}, exports: {} };
         const UploadSteps = Reflect.construct(entrypoints.UploadSteps, [context, paused.env]);
-        Object.assign(context.exports, { UploadSteps });
+        const UploadRanges = Reflect.construct(entrypoints.UploadRanges, [context, paused.env]);
+        Object.assign(context.exports, { UploadSteps, UploadRanges });
         late = call(input, { ctx: context, env: paused.env });
         const isReached = await Promise.race([paused.reached.then(() => true), late.then(() => false)]);
         assert.ok(isReached, label);
@@ -480,11 +523,14 @@ test("終える実行が、どこで止まってから遅れて動いても、�
       const resume = async () => {
         paused.resume();
         const answer = JSON.parse((await late)!);
-        assert.ok("refused" in answer.done || timing === "after", `${label} ${JSON.stringify(answer)}`);
+        const isExpected = isPublished ? "accepted" in answer.done : "refused" in answer.done || timing === "after";
+        assert.ok(isExpected, `${label} ${JSON.stringify(answer)}`);
       };
+      const row = { state: isPublished ? "published" : "preparing", run: null };
+      assert.deepEqual(await exec("SELECT state, run FROM images"), [row], label);
       if (timing === "before") {
         await resume();
-        assert.deepEqual(await exec("SELECT state, run FROM images"), [{ state: "preparing", run: null }], label);
+        assert.deepEqual(await exec("SELECT state, run FROM images"), [row], label);
       }
       if (timing === "during") {
         const { UPLOADS: bucket } = env;
@@ -500,9 +546,7 @@ test("終える実行が、どこで止まってから遅れて動いても、�
       const second = await publish();
       env.UPLOADS = environment.env.UPLOADS;
       if (timing === "after") await resume();
-      // 消してよいと答えた直後に送り直すと、遅れた側が、送り直した本文を消す。この場合だけ、もう一度送る
-      const isDeleted = timing === "during" && stop === 6;
-      assert.equal(second.status, isDeleted ? 500 : 200, label);
+      assert.equal(second.status, 200, label);
       assert.deepEqual([images.size, uploads.size], [1, 0], label);
       await assertPublishedOnce(environment);
       t.mock.restoreAll();

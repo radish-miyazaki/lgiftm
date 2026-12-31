@@ -19,7 +19,15 @@ import {
   StoreError$StoreFailed$reason,
 } from "../../build/dev/javascript/server/server/image/publish.mjs";
 import { Request$Request } from "../../build/dev/javascript/server/server/image/record.mjs";
-import { check_range, copy, put, Steps$Steps, store } from "../../build/dev/javascript/server/server/image/upload.mjs";
+import {
+  check,
+  check_range,
+  copy,
+  delete$,
+  put,
+  Steps$Steps,
+  store,
+} from "../../build/dev/javascript/server/server/image/upload.mjs";
 import type { Bucket } from "../../build/dev/javascript/server/server/platform/r2.ts";
 
 export {
@@ -173,11 +181,12 @@ export async function storeGif({
     toUploads(uploads),
     toImages(images),
     Steps$Steps(
-      async (input) => {
-        const { upload, progress }: Input = JSON.parse(input);
-        const next = await steps.checkRange({ ...upload, key: toTestKey(upload.key) }, toProgress(progress));
-        return done(next ? toInput(upload, next).progress : null);
-      },
+      (input) =>
+        check(input, async (range) => {
+          const { upload, progress }: Input = JSON.parse(range);
+          const next = await steps.checkRange({ ...upload, key: toTestKey(upload.key) }, toProgress(progress));
+          return done(next ? toInput(upload, next).progress : null);
+        }),
       async (input) => {
         const { upload }: Input = JSON.parse(input);
         return done(await steps.publish({ ...upload, key: toTestKey(upload.key) }));
@@ -189,5 +198,7 @@ export async function storeGif({
   const result = await run(id, Request$Request(7, requestKey, "lgtm", size), proceed);
   const error = Result$isOk(result) ? undefined : Result$Error$0(result)!;
   if (error && StoreError$isStoreFailed(error)) throw new Error(StoreError$StoreFailed$reason(error));
+  // 公開中にした後の処理
+  if (!error) await delete$(Result$Ok$0(upload)!, toUploads(uploads));
   return result;
 }

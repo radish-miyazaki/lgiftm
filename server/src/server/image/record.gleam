@@ -273,7 +273,7 @@ pub fn publish(
   }
 }
 
-/// この実行を続けてよいかを確かめる。公開用の bucket に写す前と、検査前の画像を消す前に呼ぶ
+/// この実行を続けてよいかを確かめる。公開用の bucket に写す前と、断った画像を検査前の bucket から消す前に呼ぶ
 pub fn check_run(
   database: Database,
   id: ImageId,

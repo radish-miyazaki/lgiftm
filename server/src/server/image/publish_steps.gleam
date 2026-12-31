@@ -108,7 +108,7 @@ pub fn start(
   Ok(answer_to_json(started, reservation_to_json))
 }
 
-/// 置いた画像を確かめ、公開用に写し、公開中にする。
+/// 置いた画像を確かめ、公開用に写し、公開中にしてから、検査前の画像を消す。
 /// now は、呼んだ時点の、1970 年からの秒数（UTC）を返す関数
 pub fn finish(
   database: Database,
@@ -120,7 +120,22 @@ pub fn finish(
 ) -> Promise(String) {
   use Finish(run:, upload:) <- step.answer(input, finish_decoder())
   let store = upload.store(upload, uploads:, images:, steps:, now:)
-  use finished <- promise.map(publish.finish(database, run, store:, now:))
+  use finished <- promise.chain(publish.finish(database, run, store:, now:))
+  use Nil <- promise.map(case finished {
+    Ok(Nil) -> upload.delete(upload, from: uploads)
+    // 断った画像は、消してよければ、store が先に消している
+    Error(publish.NotStored(error: publish.InvalidGif))
+    | Error(publish.NotStored(error: publish.SizeMismatch))
+    | Error(publish.NotStored(error: publish.ImageExists)) ->
+      promise.resolve(Nil)
+    // 続きか、送り直しに使われるかもしれないので、残す
+    Error(publish.NotStored(error: publish.Interrupted(error: _)))
+    | Error(publish.NotStored(error: publish.StoreFailed(reason: _)))
+    | Error(publish.NotCompleted(error: _)) -> promise.resolve(Nil)
+    // 本文を置く前の失敗なので、ここには来ない
+    Error(publish.NotReserved(error: _))
+    | Error(publish.NotStarted(error: _)) -> promise.resolve(Nil)
+  })
   Ok(answer_to_json(finished, fn(_: Nil) { json.null() }))
 }
 

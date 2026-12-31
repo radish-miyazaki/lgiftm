@@ -53,15 +53,16 @@ test("動いているバージョンの ID と commit を返す", async () => {
 
 test("外からの要求は、自分を呼ぶ入口に届かない", async () => {
   // fetch があると、要求を受け取れてしまう
-  const { PublishStart, PublishFinish, UploadSteps, CleanupSteps, CleanupGroups } = entrypoints;
+  const { PublishStart, PublishFinish, UploadSteps, UploadRanges, CleanupSteps, CleanupGroups } = entrypoints;
   assert.deepEqual(
-    [PublishStart, PublishFinish, UploadSteps, CleanupSteps, CleanupGroups].map(({ prototype }) =>
+    [PublishStart, PublishFinish, UploadSteps, UploadRanges, CleanupSteps, CleanupGroups].map(({ prototype }) =>
       Object.getOwnPropertyNames(prototype),
     ),
     [
       ["constructor", "start"],
       ["constructor", "finish"],
-      ["constructor", "checkRange", "copy"],
+      ["constructor", "check", "copy"],
+      ["constructor", "check"],
       ["constructor", "compare", "finishDeleting", "abandon", "cleanUploads"],
       ["constructor", "finish"],
     ],
@@ -105,6 +106,7 @@ test("測る入口は残っていない", async () => {
     "CleanupSteps",
     "PublishFinish",
     "PublishStart",
+    "UploadRanges",
     "UploadSteps",
     "default",
   ]);

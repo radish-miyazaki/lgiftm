@@ -21,8 +21,10 @@ import {
 import { draft, StoreError$StoreFailed } from "../../../build/dev/javascript/server/server/image/publish.mjs";
 import { Request$Request } from "../../../build/dev/javascript/server/server/image/record.mjs";
 import {
+  check,
   check_range,
   copy,
+  delete$ as deleteUpload,
   put,
   Steps$Steps,
   store,
@@ -46,6 +48,7 @@ const BROKEN = Uint8Array.of(...GIF.subarray(0, -1), 0);
 
 type CheckRun = () => Promise<Result<undefined, CompletionError$>>;
 type Step = (input: string) => Promise<string>;
+type Replaced = { checkAll?: Step; checkRange?: Step; copyImage?: Step };
 
 // 型の名前と中身を、内側まで並べる
 function show(value: unknown): string {
@@ -64,7 +67,7 @@ function create() {
   const createStore =
     (
       bytes: Uint8Array,
-      { checkRange, copyImage }: { checkRange?: Step; copyImage?: Step } = {},
+      { checkAll, checkRange, copyImage }: Replaced = {},
       now = () => {
         calls.push("now");
         return NOW;
@@ -74,7 +77,7 @@ function create() {
       const upload = await put(uploads.bucket, imageId, body(bytes));
       if (!Result$isOk(upload)) return Result$Error(StoreError$StoreFailed(Result$Error$0(upload)!));
       const steps = Steps$Steps(
-        checkRange ?? ((input) => check_range(uploads.bucket, input)),
+        checkAll ?? ((input) => check(input, checkRange ?? ((range) => check_range(uploads.bucket, range)))),
         copyImage ?? ((input) => copy(uploads.bucket, images.bucket, input)),
       );
       return store(Result$Ok$0(upload)!, uploads.bucket, images.bucket, steps, now)(imageId, request, checkRun);
@@ -91,7 +94,7 @@ function create() {
         size = bytes.length,
         answers = [],
         ...steps
-      }: { size?: number; answers?: (CompletionError$ | undefined)[]; checkRange?: Step; copyImage?: Step } = {},
+      }: { size?: number; answers?: (CompletionError$ | undefined)[] } & Replaced = {},
     ) {
       const rest = [...answers];
       const checkRun: CheckRun = async () => {
@@ -119,20 +122,11 @@ function muteLog(context: TestContext) {
   return (level: "error" | "warn" = "error") => (level === "error" ? error : warn).calls.map((call) => call.arguments);
 }
 
-test("写す前と消す前に続けてよいかを聞き、公開用の画像に、行を作り直すための情報を付ける", async () => {
+test("写す前に続けてよいかを聞き、公開用の画像に、行を作り直すための情報を付ける。検査前の画像は残す", async () => {
   const { run, calls, uploads, images } = create();
   assert.equal(await run(GIF), "Ok");
-  assert.deepEqual(calls, [
-    "uploads.put",
-    "uploads.get",
-    "check",
-    "now",
-    "uploads.get",
-    "images.put",
-    "check",
-    "uploads.delete",
-  ]);
-  assert.equal(uploads.objects.size, 0);
+  assert.deepEqual(calls, ["uploads.put", "uploads.get", "check", "now", "uploads.get", "images.put"]);
+  assert.deepEqual(uploads.objects.get(UPLOAD_KEY)?.bytes, GIF);
   assert.deepEqual([...images.objects.keys()], [KEY]);
   const { bytes, metadata } = images.objects.get(KEY)!;
   assert.deepEqual(bytes, GIF);
@@ -150,16 +144,11 @@ test("写す前に断られたら、写さず、検査前の画像も消さな�
   }
 });
 
-test("消す前に断られたら、検査前の画像を残し、置いた結果をそのまま返す", async (t) => {
+test("断った画像を消す前に断られたら、検査前の画像を残し、断った理由をそのまま返す", async (t) => {
   const readErrors = muteLog(t);
   const other = GIF.slice();
   other[GIF.indexOf(0xf9) + 3] = 6;
   for (const [refusal] of REFUSALS) {
-    const copied = create();
-    assert.equal(await copied.run(GIF, { answers: [undefined, refusal] }), "Ok");
-    assert.deepEqual(copied.images.objects.get(KEY)?.bytes, GIF);
-    assert.deepEqual(copied.uploads.objects.get(UPLOAD_KEY)?.bytes, GIF);
-
     const invalid = create();
     assert.equal(await invalid.run(BROKEN, { answers: [refusal] }), "InvalidGif");
     assert.deepEqual(invalid.uploads.objects.get(UPLOAD_KEY)?.bytes, BROKEN);
@@ -175,7 +164,7 @@ test("消す前に断られたら、検査前の画像を残し、置いた結�
     assert.deepEqual(existing.images.objects.get(KEY)?.bytes, other);
   }
   // D1 の失敗だけは、ほかに知る方法がないので、ログに書く
-  assert.deepEqual(readErrors(), Array(4).fill(["検査前の画像を消してよいか分からない", "D1 の失敗"]));
+  assert.deepEqual(readErrors(), Array(3).fill(["検査前の画像を消してよいか分からない", "D1 の失敗"]));
 });
 
 test("自分の呼び出しが失敗するか、返る値の形が違えば、写し終えたことにせず、検査前の画像を残す", async () => {
@@ -194,7 +183,7 @@ test("自分の呼び出しが失敗するか、返る値の形が違えば、�
     [async () => '{"done":1}', shape],
   ];
   for (const [step, reason] of failures) {
-    for (const name of ["checkRange", "copyImage"]) {
+    for (const name of ["checkAll", "checkRange", "copyImage"]) {
       const { run, uploads, images } = create();
       assert.equal(await run(GIF, { [name]: step }), `StoreFailed ${reason}`);
       assert.deepEqual(uploads.objects.get(UPLOAD_KEY)?.bytes, GIF);
@@ -203,10 +192,20 @@ test("自分の呼び出しが失敗するか、返る値の形が違えば、�
   }
 });
 
+test("最後まで確かめ終わっていない値が返ったら、写さない", async (t) => {
+  const readLogs = muteLog(t);
+  const { run, images } = create();
+  const progress = { offset: GIF.length - 1, width: 16, height: 17, frame_count: 2, is_in_image: false };
+  assert.equal(await run(GIF, { checkAll: async () => JSON.stringify({ done: progress }) }), "InvalidGif");
+  assert.deepEqual(readLogs("warn"), [["GIF の形が違う", "途中で終わっている"]]);
+  assert.equal(images.objects.size, 0);
+});
+
 test("自分を呼ぶ入口は、渡された値の形が違えば、R2 を使わずに失敗を返す", async () => {
   const { calls, uploads, images } = create();
   const failed = JSON.stringify({ failed: "自分を呼んだ値の形が違う" });
   for (const input of ["", "{}", '{"upload":{}}']) {
+    assert.equal(await check(input, () => assert.fail("範囲を確かめた")), failed);
     assert.equal(await check_range(uploads.bucket, input), failed);
     assert.equal(await copy(uploads.bucket, images.bucket, input), failed);
   }
@@ -253,12 +252,15 @@ test("公開用に置けなかった理由になる画像が、なくなって�
   }
 });
 
-test("検査前の画像を消せなければ、理由をログに書き、置いた結果を返す", async (t) => {
+test("検査前の画像を消せなければ、理由をログに書き、断った画像なら、断った理由を返す", async (t) => {
   const readErrors = muteLog(t);
   const { run, uploads } = create();
   uploads.bucket.delete = async () => Promise.reject(new Error("失敗"));
-  assert.equal(await run(GIF), "Ok");
-  assert.deepEqual(readErrors(), [["検査前の画像を消せない", "Error: 失敗"]]);
+  assert.equal(await run(BROKEN), "InvalidGif");
+  const upload = await put(uploads.bucket, id, body(GIF));
+  assert.ok(Result$isOk(upload));
+  await deleteUpload(Result$Ok$0(upload)!, uploads.bucket);
+  assert.deepEqual(readErrors(), Array(2).fill(["検査前の画像を消せない", "Error: 失敗"]));
 });
 
 async function createDatabase() {
@@ -270,7 +272,7 @@ async function createDatabase() {
   return { database, exec, image: async () => ({ ...(await exec("SELECT * FROM images"))[0] }) };
 }
 
-test("発行すると公開用だけに残り、削除すると、どの bucket からもなくなる", async () => {
+test("発行すると公開用に置かれ、削除すると、どの bucket からもなくなる", async () => {
   const { database, image } = await createDatabase();
   const { calls, uploads, images, createStore } = create();
   const request = Result$Ok$0(draft(7, REQUEST_KEY, "ship-it", GIF.length))!;
@@ -287,11 +289,11 @@ test("発行すると公開用だけに残り、削除すると、どの bucket 
   assert.deepEqual([...images.objects.keys()], [key]);
   assert.equal(images.objects.get(key)?.metadata?.["account_id"], String(row["account_id"]));
   assert.equal(images.objects.get(key)?.metadata?.["phrase"], row["phrase"]);
-  assert.equal(uploads.objects.size, 0);
 
   const stopped = createBucket("stopped", calls);
   stopped.objects.set(key, images.objects.get(key)!);
-  uploads.objects.set(`upload/${to_string(imageId)}.gif`, images.objects.get(key)!);
+  // 検査前の画像を消す前に、削除が始まったときと同じ
+  assert.deepEqual([...uploads.objects.keys()], [`upload/${to_string(imageId)}.gif`]);
   const all = buckets(images.bucket, stopped.bucket, uploads.bucket);
   // 2 回目は、もうない画像を消す
   for (let count = 0; count < 2; count++) {

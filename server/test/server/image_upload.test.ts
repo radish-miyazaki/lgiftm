@@ -190,6 +190,28 @@ test("大きい GIF は、範囲に分けて最後まで確かめる", async () 
   assert.deepEqual(calls.slice(-3), [READ_ALL, PUT_IMAGE, DELETE_UPLOAD]);
 });
 
+test("最後の範囲が 1 バイトだけになる GIF も、最後まで確かめて公開用に写す", async () => {
+  // 画像データの終わりの 0 が、最初の範囲の最後のバイトになるように、ブロックで埋める
+  const bytes = new Uint8Array(RANGE_BYTES + 1);
+  const start = [...HEAD, ...FRAME.slice(0, -4)];
+  bytes.set(start);
+  const end = RANGE_BYTES - 1;
+  for (let at = start.length; at < end; at += 256) bytes[at] = Math.min(255, end - at - 1);
+  bytes[RANGE_BYTES] = 0x3b;
+
+  const { store, calls, published } = createStore();
+  assert.equal(await findError(store(bytes)), undefined);
+  assert.deepEqual(published.get(KEY), bytes);
+  assert.deepEqual(calls, [
+    PUT_UPLOAD,
+    `uploads.get ${KEY} 0+${RANGE_BYTES}`,
+    `uploads.get ${KEY} ${RANGE_BYTES}+1`,
+    READ_ALL,
+    PUT_IMAGE,
+    DELETE_UPLOAD,
+  ]);
+});
+
 test("形が違えば公開用に置かず、検査前の画像を消す", async () => {
   const changed = LARGE_GIF.slice();
   changed[changed.length - 1] = 0;
