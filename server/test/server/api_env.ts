@@ -49,11 +49,12 @@ export function send(
   waitUntil: (promise: Promise<unknown>) => void = () => {},
 ): Promise<Response> {
   const context = { waitUntil, exports: {} };
-  const { PublishStart, PublishFinish, UploadSteps } = entrypoints;
+  const { PublishStart, PublishFinish, UploadSteps, UploadRanges } = entrypoints;
   const exports = {
     PublishStart: Reflect.construct(PublishStart, [context, env]),
     PublishFinish: Reflect.construct(PublishFinish, [context, env]),
     UploadSteps: Reflect.construct(UploadSteps, [context, env]),
+    UploadRanges: Reflect.construct(UploadRanges, [context, env]),
   };
   Object.assign(context.exports, exports);
   return entrypoints.default.fetch(request, env, { exports, waitUntil });
