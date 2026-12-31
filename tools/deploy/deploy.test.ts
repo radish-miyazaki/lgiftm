@@ -1,13 +1,14 @@
 // Cloudflare にも、ほかの外部にも接続しない。
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { checkBuild, type Worker } from "./build.ts";
 import { createCloudflare, type Run } from "./cf.ts";
-import { chooseTarget, createConfirm } from "./confirm.ts";
+import { chooseSample, chooseTarget, createConfirm, createConfirmImage } from "./confirm.ts";
 import { deploy, deployAll, type Options, type Settings, type Share } from "./deploy.ts";
 
 const OLD = "11111111-1111-4111-8111-111111111111";
@@ -18,9 +19,20 @@ const wait = async () => {};
 
 // デプロイの状態を持つ偽の Cloudflare で実行する。fails には、失敗させる操作の番号（1 から）を渡す
 async function run(
-  { place = [], confirm = [], settings = [], state = CLOSED, upload = true, applied = false, migration = "" } = {} as {
+  {
+    place = [],
+    confirm = [],
+    image = "ない",
+    settings = [],
+    state = CLOSED,
+    upload = true,
+    applied = false,
+    migration = "",
+  } = {} as {
     place?: number[];
     confirm?: number[];
+    // 公開中の画像の確認。「ない」は、画像を返さない Worker
+    image?: "ない" | "成功" | "失敗";
     settings?: number[];
     state?: Settings;
     upload?: boolean;
@@ -75,6 +87,13 @@ async function run(
       const full = shares.find(({ percentage }) => percentage === 100)?.id;
       assert.ok(how === "direct" ? shares.some((share) => share.id === id) : full === id);
     },
+    confirmImage:
+      image === "ない"
+        ? undefined
+        : async (id) => {
+            calls.push(`image ${id === OLD ? "old" : "new"}`);
+            if (image === "失敗") throw new Error("画像の失敗");
+          },
     log: (message) => logs.push(message),
   }).catch((error: unknown) => String(error));
   return { outcome, calls, logs, full: shares.find(({ percentage }) => percentage === 100)?.id };
@@ -134,6 +153,31 @@ test("100% で確かめられなければ戻す", async () => {
   assert.equal(outcome, "restored");
   assert.deepEqual(calls.slice(-3), ["public new", ...RESTORE]);
   assert.equal(full, OLD);
+});
+
+test("画像の Worker では、0% で公開中の画像を読み、読めなければ 100% にせずに戻す", async () => {
+  const checked = ["settings", "upload", "old@100 new@0", "direct new", "image new"];
+  const passed = await run({ image: "成功" });
+  const deployed = [...checked, "new@100", "settings", "public new"];
+  assert.deepEqual([passed.outcome, passed.full, passed.calls], ["deployed", NEW, deployed]);
+  assert.deepEqual(passed.logs.slice(-5, -2), ["バージョンを確かめた", "公開中の画像を読んだ", "0% で確かめた"]);
+  // 戻した後には画像を読まないので、画像がなくても、戻せたことが分かる
+  const failed = await run({ image: "失敗" });
+  assert.deepEqual([failed.outcome, failed.full, failed.calls], ["restored", OLD, [...checked, ...RESTORE]]);
+  // どちらの段階で失敗したかが、ログから分かる
+  assert.deepEqual(failed.logs.slice(-3), [
+    "バージョンを確かめた",
+    "失敗したので、前のバージョンに戻す: 画像の失敗",
+    "前のバージョンに戻した",
+  ]);
+  const version = await run({ image: "成功", confirm: [1] });
+  assert.deepEqual(version.logs.slice(-2), [
+    "失敗したので、前のバージョンに戻す: 確認の失敗",
+    "前のバージョンに戻した",
+  ]);
+  assert.ok(!version.logs.includes("バージョンを確かめた"));
+  const other = await run();
+  assert.deepEqual(other.logs.slice(-4, -2), ["バージョンを確かめた", "0% で確かめた"]);
 });
 
 test("設定を確かめられなければ、migration の前なら何も変えず、100% の後なら戻す", async () => {
@@ -430,6 +474,91 @@ test("画像の Worker は、404 の応答に付いたバージョンの ID で�
   }
 });
 
+// 確認用の画像を読む。sent は、送った要求の URL と合言葉。waits は、読み直すまでに待った時間
+async function readSample(responses: (Response | Error)[]) {
+  const sent: string[] = [];
+  const waits: number[] = [];
+  const sample = { id: "a".repeat(26), sha256: createHash("sha256").update("画像").digest("hex") };
+  const confirmImage = createConfirmImage(
+    {
+      origin: "https://worker.secret.workers.dev",
+      worker: { name: "worker", kind: "image" },
+      key: KEY,
+      wait: async (milliseconds) => waits.push(milliseconds),
+      fetch: async (url, init) => {
+        const headers = new Headers(init?.headers);
+        assert.equal(init?.redirect, "error");
+        assert.equal(headers.get("cloudflare-workers-version-overrides"), `worker="${NEW}"`);
+        sent.push(`${String(url)} ${headers.get("x-lgiftm-staging-key")}`);
+        const response = responses.length > 1 ? responses.shift()! : responses[0]!;
+        if (response instanceof Error) throw response;
+        return response.clone();
+      },
+    },
+    sample,
+  );
+  const error = await confirmImage(NEW).then(
+    () => undefined,
+    (reason: unknown) => String(reason),
+  );
+  return { error, sent, waits };
+}
+const image = (body: string | ReadableStream | null, status = 200, id = NEW) =>
+  new Response(body, { status, headers: { "x-version": id } });
+
+// 本文の途中で切れる応答
+const cut = () => {
+  const start = new TextEncoder().encode("画");
+  let count = 0;
+  const pull = (controller: ReadableStreamDefaultController) =>
+    count++ === 0 ? controller.enqueue(start) : controller.error(new Error(KEY));
+  return image(new ReadableStream({ pull }));
+};
+
+test("確認用の画像を 1 回読み、中身が同じなら成功にする", async () => {
+  const url = `https://worker.secret.workers.dev/i/${"a".repeat(26)}.gif`;
+  assert.deepEqual(await readSample([image("画像")]), { error: undefined, sent: [`${url} ${KEY}`], waits: [] });
+});
+
+test("確認用の画像がないときと、中身が違うときは、1 回で失敗にし、違う理由を出す", async () => {
+  const hash = createHash("sha256").update("別の画像").digest("hex");
+  for (const [response, expected] of [
+    [image(null, 404), "Error: 確認用の画像がない（HTTP 404）"],
+    [image("別の画像"), `Error: 確認用の画像の中身が違う（SHA-256 は ${hash}）`],
+  ] as const) {
+    const { error, sent } = await readSample([response, image("画像")]);
+    assert.deepEqual([error, sent.length], [expected, 1]);
+  }
+});
+
+test("確認用の画像は、期待したバージョンが 200 か 404 を返すまで読み直す", async () => {
+  const late = [new Error(KEY), image("画像", 200, OLD), new Response(null, { status: 404 }), image(null, 503)];
+  const { error, sent, waits } = await readSample([...late, cut(), image("画像")]);
+  assert.deepEqual([error, sent.length, waits], [undefined, 6, Array(5).fill(5000)]);
+  // 読み直した後でも、画像がなければ、その 1 回で失敗にする
+  const missing = await readSample([image(null, 503), image(null, 404), image("画像")]);
+  assert.deepEqual([missing.error, missing.sent.length], ["Error: 確認用の画像がない（HTTP 404）", 2]);
+
+  for (const [response, reason] of [
+    [image("画像", 200, OLD), "期待したバージョンを確かめられない（違うバージョンが応答した）"],
+    [new Response(KEY, { status: 403 }), "期待したバージョンを確かめられない（HTTP 403）"],
+    [new Error(KEY), "期待したバージョンを確かめられない（応答を読み取れない）"],
+    [image("画像", 503), "確認用の画像を読めない（HTTP 503）"],
+    [cut(), "確認用の画像を最後まで読めない"],
+  ] as const) {
+    const failed = await readSample([response]);
+    assert.deepEqual([failed.error, failed.sent.length], [`Error: ${reason}`, 12]);
+  }
+});
+
+test("確認用の画像を読むのは、staging の画像の Worker だけ", () => {
+  const sample = chooseSample({ kind: "image", mode: "staging" });
+  assert.match(sample?.id ?? "", /^[a-z0-9]{26}$/);
+  assert.match(sample?.sha256 ?? "", /^[0-9a-f]{64}$/);
+  assert.equal(chooseSample({ kind: "image", mode: "production" }), undefined);
+  for (const mode of ["staging", "production"] as const) assert.equal(chooseSample({ kind: "api", mode }), undefined);
+});
+
 test("合言葉がなければ、ヘッダーを付けない", async () => {
   let names: string[] = [];
   const confirm = createConfirm({
@@ -471,6 +600,7 @@ async function runAll(results: Result[], latest: boolean[] = [true]) {
       place: async () => {},
     },
     confirm: async ({ id }) => assert.ok(result !== "確認の失敗" || id === OLD),
+    confirmImage: undefined,
     log: (message) => logs.push(`${index}: ${message}`),
   }));
   const isLatest = async () => latest.shift() ?? false;
