@@ -29,7 +29,12 @@ const HEAD = [
   ...[16, 0, 16, 0, 0, 0, 0],
   ...[0x21, 0xff, 11, ...new TextEncoder().encode("NETSCAPE2.0"), 3, 1, 0, 0, 0],
 ];
-const FRAME = [...[0x21, 0xf9, 4, 4, 5, 0, 0, 0], ...[0x2c, 0, 0, 0, 0, 16, 0, 16, 0, 0, 2, 2, 0x4c, 1, 0]];
+// 4 色のカラーテーブル
+const COLORS = Array(12).fill(0);
+const FRAME = [
+  ...[0x21, 0xf9, 4, 4, 5, 0, 0, 0],
+  ...[0x2c, 0, 0, 0, 0, 16, 0, 16, 0, 0x81, ...COLORS, 2, 2, 0x4c, 1, 0],
+];
 const GIF = Uint8Array.of(...HEAD, ...FRAME, ...FRAME, 0x3b);
 
 // 2 つ目のコマの画像データが 3 つの範囲にまたがる GIF。中身の位置がずれたら気づけるように、場所ごとに違う値で埋める

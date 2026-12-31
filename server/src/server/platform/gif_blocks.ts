@@ -119,8 +119,15 @@ export function read(input: BitArray, progress: Progress$, fileSize: number, max
     const [x, y] = [view.getUint16(at, true), view.getUint16(at + 2, true)];
     frames.push(Frame$Frame(x, y, view.getUint16(at + 4, true), view.getUint16(at + 6, true)));
     frameCount++;
-    // 9 バイト目がフラグ。カラーテーブルの後に、LZW の最小符号サイズが 1 バイトある
-    at += 9 + colorTableLength(view.getUint8(at + 8)) + 1;
+    // 9 バイト目がフラグ。最上位ビットがカラーテーブルの有無、下位 3 ビットに 1 を足した数が色の番号のビット数。
+    // エディタは、2 ビット以上のカラーテーブルをコマごとに書き、LZW の最小符号サイズを同じビット数にする
+    const flags = view.getUint8(at + 8);
+    const colorBits = (flags & 7) + 1;
+    if (!(flags & 0x80) || colorBits < 2) return fail(BlockError$UnexpectedByte(base + at + 8));
+    at += 9 + colorTableLength(flags);
+    const codeSize = findMismatch(at, Uint8Array.of(colorBits));
+    if (codeSize) return fail(codeSize);
+    at++;
     if (bytes[at] === 0) return fail(BlockError$UnexpectedByte(base + at));
     isInImage = true;
   }

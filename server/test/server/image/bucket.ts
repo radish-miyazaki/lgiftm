@@ -3,8 +3,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { Bucket } from "../../../build/dev/javascript/server/server/platform/r2.ts";
 
+// 4 色のカラーテーブル
+const COLORS = Array(12).fill(0);
 // 16×17 で 2 コマの GIF
-const FRAME = [...[0x21, 0xf9, 4, 4, 5, 0, 0, 0], ...[0x2c, 0, 0, 0, 0, 16, 0, 16, 0, 0, 2, 2, 0x4c, 1, 0]];
+const FRAME = [
+  ...[0x21, 0xf9, 4, 4, 5, 0, 0, 0],
+  ...[0x2c, 0, 0, 0, 0, 16, 0, 16, 0, 0x81, ...COLORS, 2, 2, 0x4c, 1, 0],
+];
 export const GIF = Uint8Array.of(
   ...new TextEncoder().encode("GIF89a"),
   ...[16, 0, 17, 0, 0, 0, 0],
