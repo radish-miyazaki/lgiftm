@@ -80,6 +80,12 @@ describe("拒否するファイル", () => {
       denied("許可リストにない");
     });
   }
+  for (const path of ["server/build/a.ts", "server/Build/dev/a.ts", "server/build/package.json", "node_modules/a/a.ts", ".cloudflare/a.ts"]) {
+    test(path, () => {
+      commit({ [path]: "{}\n" });
+      denied("ツールが作るフォルダには置けない");
+    });
+  }
   test("使えない文字の入ったパス", () => {
     commit({ "説明.ts": "export {};\n" });
     denied("使えない文字");
@@ -176,18 +182,18 @@ describe("範囲内の commit を 1 つずつチェックする", () => {
 
 describe("許可するファイル", () => {
   test("ソースコードと、名前で許可したファイル", () => {
-    commit({ "src/a.ts": "// 動きを計算する\nexport {};\n", "client/package.json": "{}\n", ".github/workflows/a.yml": "a: 1\n", "empty.css": "" });
+    commit({ "src/a.ts": "// 動きを計算する\nexport {};\n", "src/build.ts": "export {};\n", "rebuild/a.ts": "export {};\n", "build-tools/a.ts": "export {};\n", "client/package.json": "{}\n", ".github/workflows/a.yml": "a: 1\n", "empty.css": "" });
     passed();
   });
   test("短い埋め込み", () => {
     commit({ "a.ts": `const a = ["data:image/gif;base64,R0lGODlhAQABAAAAACw=", '<svg onload="x()"></svg>'];\n` });
     passed();
   });
-  test("変更のない範囲と、文書を削除するだけの commit", () => {
+  test("変更のない範囲と、文書かツールが作るフォルダのファイルを削除するだけの commit", () => {
     passed();
-    commit({ "old.md": "dummy\n" });
+    commit({ "old.md": "dummy\n", "server/build/a.ts": "export {};\n" });
     git("tag", "-f", "base");
-    git("rm", "-q", "old.md");
+    git("rm", "-q", "old.md", "server/build/a.ts");
     commit();
     assert.equal(check("base").code, 0);
   });
