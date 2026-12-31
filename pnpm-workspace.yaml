@@ -8,3 +8,7 @@ saveExact: true
 # pnpm のバージョンが指定と違うときや、node_modules が lockfile と一致しないときは、自動で直さずエラーにする
 pmOnFail: error
 verifyDepsBeforeRun: error
+# miniflare と @cloudflare/vite-plugin が ws を 8.23.1 に固定しているので、8.23.4 より古いバージョンを含む指定を置き換える。
+# どちらも 8.23.4 以上を使うようになったら消す
+overrides:
+  "ws@<8.23.4": 8.23.4
