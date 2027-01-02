@@ -15,12 +15,22 @@ const FOLDERS = ["client/src/client/gif/", "client/src/client/platform/", "serve
 // パッケージの中で、import してよい相手。ここにないものからは、どれも import してよい
 const ALLOWED = new Map([
   ["client/gif", ["gif"]],
+  ["client/motion", ["motion"]],
   ["client/platform", ["platform", "gif"]],
   ["server/platform", ["platform"]],
   ["server/account", ["account", "platform"]],
   ["server/image", ["image", "platform", "delivery"]],
   ["server/delivery", ["delivery", "platform"]],
 ]);
+
+// core と、計算だけを置くフォルダ。画面の更新や外部の処理を混ぜないために、
+// 標準ライブラリは下の一覧、ほかは core と同じフォルダだけを import してよい
+const isCalculation = (folder: string) => folder.startsWith("core/") || folder === "client/motion";
+const CALCULATION_IMPORTS = new Set(
+  ["bool", "dict", "float", "function", "int", "list", "option", "order", "pair", "result", "set", "string"].map(
+    (name) => `gleam/${name}`,
+  ),
+);
 
 // 「server/account/login」なら「account」、「server/api」なら「api」
 const partOf = (module: string) => module.split("/")[1]?.replace(/\.\w+$/, "");
@@ -46,6 +56,14 @@ function calledFunctions(source: string): string[] {
   );
 }
 
+function checkCalculation(path: string, module: string, source: string): string[] {
+  const problems = importedModules(module, path, source)
+    .filter((target) => !/^(?:client|core)\//.test(target) && !CALCULATION_IMPORTS.has(target))
+    .map((target) => `${path}: 計算だけを行うコードから ${target} を import しない`);
+  if (/^\s*@external\b/m.test(source)) problems.push(`${path}: 計算だけを行うコードで @external を使わない`);
+  return problems;
+}
+
 // read には、パスからファイルを読む関数を渡す
 export function checkStructure(files: string[], read: (path: string) => string): string[] {
   return files.flatMap((path) => {
@@ -63,7 +81,9 @@ export function checkStructure(files: string[], read: (path: string) => string):
         ),
       );
     }
-    const allowed = ALLOWED.get(`${name}/${partOf(module)}`);
+    const folder = `${name}/${partOf(module)}`;
+    if (isCalculation(folder)) problems.push(...checkCalculation(path, module, source));
+    const allowed = ALLOWED.get(folder);
     for (const target of allowed ? importedModules(module, path, source) : []) {
       if (!target.startsWith(`${name}/`) || allowed!.includes(partOf(target)!)) continue;
       problems.push(`${path}: ${partOf(module)} から ${partOf(target)} を import しない`);
