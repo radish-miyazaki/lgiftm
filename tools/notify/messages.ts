@@ -1,7 +1,7 @@
 import type { Commit } from "./commit.ts";
 
 // デプロイのスクリプトが返す結果
-export const OUTCOMES = ["deployed", "outdated", "restored", "restore-failed"] as const;
+export const OUTCOMES = ["deployed", "outdated", "unverified", "restored", "restore-failed"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 // result は、GitHub Actions の job の結果。outcome は、スクリプトが結果を返す前に止まったら undefined
@@ -15,6 +15,9 @@ function describeDeploy({ place, result, outcome }: Deploy): string {
     return `🚨 **${name}を前のバージョンに戻せなかった。手で戻す必要がある**`;
   }
   if (outcome === "restored") return `❌ ${name}の確認に失敗したので、前のバージョンに戻した`;
+  if (outcome === "unverified") {
+    return `⚠️ ${name}にデプロイしたが、発行から削除までを確かめられなかった。理由はログにある`;
+  }
   if (result === "success" && outcome === "deployed") return `✅ ${name}にデプロイした`;
   if (result === "success" && outcome === "outdated")
     return `${name}にはデプロイしていない（main に新しい commit がある）`;
