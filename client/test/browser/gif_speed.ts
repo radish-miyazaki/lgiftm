@@ -21,10 +21,10 @@ const paint = (red: number) => {
   return pixels;
 };
 
-// 暗い 2 色を交互に出し、最後のコマだけを明るい赤にした GIF
+// 暗い赤を 2 色、交互に出し、最後のコマだけを明るい赤にした GIF。画像が出る前の黒い背景とも見分けられる
 function createGif(delay: number): string {
   const pictures = Array.from({ length: CHANGES + 1 }, (_, index) => ({
-    pixels: paint(index === CHANGES ? 255 : (index % 2) * 60),
+    pixels: paint(index === CHANGES ? 255 : 30 + (index % 2) * 60),
     delay,
   }));
   const [header, ...frames] = write({ width: SIZE, height: SIZE, colors: 64 }, pictures);
@@ -32,9 +32,9 @@ function createGif(delay: number): string {
   return Buffer.concat([header!.subarray(0, 13), ...frames]).toString("base64");
 }
 
-// 横に並べた GIF のそれぞれが、最後のコマになっているか。
+// 横に並べた GIF の、それぞれの色（赤、緑、青）。
 // drawImage に GIF を渡すと最初のコマを描くので、画面を撮った PNG から色を読む
-const readEnds = (page: Page, png: Buffer) =>
+const readColors = (page: Page, png: Buffer) =>
   page.evaluate(
     async ([url, count, size]) => {
       const image = new Image();
@@ -42,13 +42,16 @@ const readEnds = (page: Page, png: Buffer) =>
       await image.decode();
       const context = new OffscreenCanvas(count * size, size).getContext("2d")!;
       context.drawImage(image, 0, 0);
-      return Array.from(
-        { length: count },
-        (_, index) => context.getImageData((index + 0.5) * size, size / 2, 1, 1).data[0]! > 200,
-      );
+      return Array.from({ length: count }, (_, index) => {
+        const [red, green, blue] = context.getImageData((index + 0.5) * size, size / 2, 1, 1).data;
+        return [red!, green!, blue!] as const;
+      });
     },
     [`data:image/png;base64,${png.toString("base64")}`, DELAYS.length, SIZE] as const,
   );
+
+// 白い画面を最後のコマと読み違えないように、緑と青も見る
+const isEnd = ([red, green, blue]: readonly [number, number, number]) => red > 200 && green < 50 && blue < 50;
 
 for (const type of [chromium, webkit, firefox]) {
   test(`コマの時間が 0、1、2 の GIF を、プレビューと同じ速さで再生する: ${type.name()}`, async (t) => {
@@ -59,21 +62,32 @@ for (const type of [chromium, webkit, firefox]) {
     const images = DELAYS.map((delay) => `<img src="data:image/gif;base64,${createGif(delay)}">`);
 
     // 初めて撮って読むときは時間がかかるので、測る前に 1 回済ませる
-    await readEnds(reader, await page.screenshot());
+    await readColors(reader, await page.screenshot());
 
     const start = performance.now();
-    // 画像が出る前の背景を、最後のコマと読み違えないように、黒にする
     await page.setContent(`<style>body { display: flex; margin: 0; background: #000 }</style>${images.join("")}`);
     // 最後のコマを初めて見た時刻
     const ends = new Map<number, number>();
+    // GIF ごとの、見えた色（見えた順で、同じ色は 1 回だけ）と、最後に読んだ色
+    const seen = DELAYS.map(() => new Set<string>());
+    let last: string[] = [];
     while (ends.size < DELAYS.length && performance.now() - start < LIMIT) {
       // 続けて撮ると描画を待たせることがあるので、間を空ける
       await setTimeout(100);
       const png = await page.screenshot();
       const time = performance.now() - start;
-      for (const [index, isEnd] of (await readEnds(reader, png)).entries()) {
-        if (isEnd && !ends.has(index)) ends.set(index, time);
+      const colors = await readColors(reader, png);
+      last = colors.map((color) => color.join(" "));
+      for (const [index, color] of colors.entries()) {
+        seen[index]!.add(color.join(" "));
+        if (isEnd(color) && !ends.has(index)) ends.set(index, time);
       }
+    }
+    for (const [index, delay] of DELAYS.entries()) {
+      const end = ends.get(index)?.toFixed(0) ?? "なし";
+      t.diagnostic(
+        `${type.name()}: コマの時間 ${delay}: 見えた色 ${[...seen[index]!].join(" → ")}、最後に読んだ色 ${last[index]}、最後のコマを見た時刻（ミリ秒） ${end}`,
+      );
     }
 
     const finished = DELAYS.filter((_, index) => ends.has(index));
