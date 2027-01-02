@@ -2,14 +2,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { checkBuild, type Worker } from "./build.ts";
 import { createCloudflare, type Run } from "./cf.ts";
 import { chooseSample, chooseTarget, createConfirm, createConfirmImage } from "./confirm.ts";
-import { deploy, deployAll, type Options, type Settings, type Share } from "./deploy.ts";
+import { OUTCOMES } from "../notify/messages.ts";
+import { deploy, deployAll, isSuccess, type Options, type Settings, type Share } from "./deploy.ts";
 
 const OLD = "11111111-1111-4111-8111-111111111111";
 const NEW = "33333333-3333-4333-8333-333333333333";
@@ -28,6 +29,7 @@ async function run(
     upload = true,
     applied = false,
     migration = "",
+    trial = "ない",
   } = {} as {
     place?: number[];
     confirm?: number[];
@@ -40,6 +42,8 @@ async function run(
     applied?: boolean;
     // D1 に適用していない migration があるとき。「失敗」は例外を投げ、「何もしない」は適用せずに終わる
     migration?: "" | "適用済み" | "成功" | "失敗" | "何もしない";
+    // 発行から削除までを試した結果。「準備で」は、試す前に分かったとき
+    trial?: "ない" | "成功" | "失敗" | "確かめられない" | "準備で失敗" | "準備で断られる";
   },
 ) {
   let shares: Share[] = [{ id: OLD, percentage: 100 }];
@@ -94,6 +98,25 @@ async function run(
             calls.push(`image ${id === OLD ? "old" : "new"}`);
             if (image === "失敗") throw new Error("画像の失敗");
           },
+    trial:
+      trial === "ない"
+        ? undefined
+        : {
+            async prepare() {
+              calls.push("prepare");
+              if (trial === "準備で失敗") return "failed";
+              return trial === "準備で断られる" ? "unverified" : "ready";
+            },
+            async run(id) {
+              assert.equal(shares.find(({ percentage }) => percentage === 100)?.id, id);
+              calls.push(`trial ${id === OLD ? "old" : "new"}`);
+              return trial === "成功" ? "verified" : trial === "失敗" ? "failed" : "unverified";
+            },
+            async clean() {
+              calls.push("clean");
+              return true;
+            },
+          },
     log: (message) => logs.push(message),
   }).catch((error: unknown) => String(error));
   return { outcome, calls, logs, full: shares.find(({ percentage }) => percentage === 100)?.id };
@@ -131,6 +154,59 @@ test("migration を適用できなければ、アップロードしない", asyn
     assert.deepEqual(calls, ["settings", "bookmark database", "migrate database"]);
     assert.equal(full, OLD);
   }
+});
+
+test("100% にした後に発行を試し、最後に片付ける", async () => {
+  const before = [
+    "settings",
+    "bookmark database",
+    "migrate database",
+    "prepare",
+    "upload",
+    "old@100 new@0",
+    "direct new",
+  ];
+  const full = [...before, "new@100", "settings", "public new", "trial new"];
+  for (const [trial, outcome, calls, version] of [
+    ["成功", "deployed", [...full, "clean"], NEW],
+    ["確かめられない", "unverified", [...full, "clean"], NEW],
+    // 先に前のバージョンに戻す
+    ["失敗", "restored", [...full, ...RESTORE, "clean"], OLD],
+    // 前回の残りは準備が片付けるので、もう一度は片付けない
+    ["準備で断られる", "unverified", full.slice(0, -1), NEW],
+    ["準備で失敗", "Error: 発行を試す準備ができないので、デプロイしない", [...before.slice(0, 4), "clean"], OLD],
+  ] as const) {
+    const actual = await run({ trial, migration: "成功" });
+    assert.deepEqual([actual.outcome, actual.calls, actual.full], [outcome, calls, version], trial);
+  }
+});
+
+test("発行を試す準備の後は、どこで失敗しても、戻した後に片付ける", async () => {
+  const cases: [Parameters<typeof run>[0], string][] = [
+    [{ upload: false }, "Error: アップロードの失敗"],
+    [{ place: [1] }, "restored"],
+    [{ confirm: [1] }, "restored"],
+    [{ place: [2] }, "restored"],
+    [{ settings: [2] }, "restored"],
+    [{ confirm: [2] }, "restored"],
+    [{ trial: "失敗", place: [3] }, "restore-failed"],
+    [{ trial: "失敗", confirm: [3] }, "restore-failed"],
+  ];
+  for (const [failure, outcome] of cases) {
+    const actual = await run({ trial: "成功", ...failure });
+    assert.equal(actual.outcome, outcome);
+    assert.equal(actual.calls.filter((call) => call === "clean").length, 1);
+    assert.equal(actual.calls.at(-1), "clean");
+  }
+  // 準備で断られたときも、確認に失敗したら戻す
+  const stopped = await run({ trial: "準備で断られる", confirm: [2] });
+  assert.deepEqual([stopped.outcome, stopped.full, stopped.calls.slice(-2)], ["restored", OLD, RESTORE]);
+  // 準備の前の失敗では、何もしない
+  assert.ok(!(await run({ trial: "成功", settings: [1] })).calls.includes("clean"));
+});
+
+test("成功にする結果は、デプロイしたときと、古い commit だったときだけ", () => {
+  assert.deepEqual(OUTCOMES.filter(isSuccess), ["deployed", "outdated"]);
 });
 
 test("アップロードに失敗したら、デプロイを変えずに失敗にする", async () => {
@@ -601,6 +677,7 @@ async function runAll(results: Result[], latest: boolean[] = [true]) {
     },
     confirm: async ({ id }) => assert.ok(result !== "確認の失敗" || id === OLD),
     confirmImage: undefined,
+    trial: undefined,
     log: (message) => logs.push(`${index}: ${message}`),
   }));
   const isLatest = async () => latest.shift() ?? false;
@@ -711,6 +788,58 @@ test("ビルドの mode と Worker の名前が、デプロイする Worker と�
   }
   await assert.rejects(check("production", ["other"], "other"), /デプロイできる Worker ではない/);
   await assert.rejects(checkBuild(join(tmpdir(), "no-such-build"), "lgiftm-api"), /読み取れない/);
+});
+
+// デプロイの命令だけが失敗する cf
+const FAKE_CF = `#!/bin/sh
+case "$2 $3" in
+  "deployments list") echo '{"deployments":[{"versions":[{"version_id":"${OLD}","percentage":100}]}]}' ;;
+  "get --worker") echo '{"subdomain":{"enabled":false,"previews_enabled":false}}' ;;
+  "versions create") echo '{"type":"version-upload","version_id":"${NEW}"}' > "$WRANGLER_OUTPUT_FILE_PATH" ;;
+  *) exit 1 ;;
+esac
+`;
+
+test("戻せなかったときは、main.ts の終了コードを 1 にし、古い commit だったときは 0 にする", async () => {
+  const root = await mkdtemp(join(tmpdir(), "deploy-main-"));
+  const repository = join(import.meta.dirname, "../..");
+  for (const name of ["tools", "hosts.ts", "package.json"]) {
+    await cp(join(repository, name), join(root, name), { recursive: true });
+  }
+  const DB = { type: "d1", id: "8e0c2928-c313-4633-a3aa-872bf522f08f" };
+  const built = await build("staging", ["lgiftm-api-staging", "lgiftm-img-staging"], {
+    "lgiftm-api-staging": { VERSION, IMAGES, DB },
+  });
+  await cp(built, join(root, ".cloudflare/output/v1"), { recursive: true });
+  await mkdir(join(root, "node_modules/.bin"), { recursive: true });
+  await writeFile(join(root, "node_modules/.bin/cf"), FAKE_CF, { mode: 0o755 });
+
+  for (const [main, outcome, exitCode] of [
+    [COMMIT, "restore-failed", 1],
+    ["b".repeat(40), "outdated", 0],
+  ] as const) {
+    const output = join(root, `${outcome}.txt`);
+    const fakeFetch = `globalThis.fetch = async () => Response.json({ sha: "${main}" });`;
+    const { status, stderr } = spawnSync(
+      process.execPath,
+      [`--import=data:text/javascript,${encodeURIComponent(fakeFetch)}`, join(root, "tools/deploy/main.ts")],
+      {
+        env: {
+          ...{
+            PATH: process.env["PATH"],
+            TMPDIR: root,
+            WORKER: "lgiftm-api-staging",
+            STAGING_KEY: KEY,
+            GITHUB_OUTPUT: output,
+          },
+          ...{ GITHUB_REPOSITORY: "o/r", GITHUB_SHA: COMMIT, CLOUDFLARE_API_TOKEN: "x", CLOUDFLARE_ACCOUNT_ID: "x" },
+        },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(status, exitCode, stderr);
+    assert.equal(await readFile(output, "utf8").catch(() => stderr), `outcome=${outcome}\n`);
+  }
 });
 
 test("必須の項目がない binding と、一覧にない種類の binding を断る", async () => {

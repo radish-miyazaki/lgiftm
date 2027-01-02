@@ -1,5 +1,6 @@
 // 新しいバージョンを 0% でデプロイして確かめてから 100% にする。確かめられなければ、前のバージョンに戻す。
 import type { Outcome } from "../notify/messages.ts";
+import type { Trial } from "./trial.ts";
 
 export type Share = { id: string; percentage: number };
 
@@ -33,8 +34,13 @@ export type Options = {
   confirm: (expected: { id: string; commit?: string }, how: "direct" | "public") => Promise<void>;
   // 割合に関係なく、指定したバージョンから公開中の画像を 1 枚読む。画像を返さない Worker にはない
   confirmImage: ((id: string) => Promise<void>) | undefined;
+  // 100% にした後に、発行から削除までを試す。staging の API の Worker のほかにはない
+  trial: Trial | undefined;
   log: (message: string) => void;
 };
+
+// ここに書いた結果だけを成功にし、結果の種類が増えても、確かめていない commit を本番に進めない
+export const isSuccess = (outcome: Outcome): boolean => outcome === "deployed" || outcome === "outdated";
 
 const describe = (error: unknown): string => (error instanceof Error ? error.message : "原因が分からない");
 
@@ -62,13 +68,35 @@ async function migrate(cloudflare: Cloudflare, database: string, log: Options["l
   if ((await cloudflare.pending(database)).length > 0) throw new Error("適用していない migration が残っている");
 }
 
-export async function deploy({ commit, database, cloudflare, confirm, confirmImage, log }: Options): Promise<Outcome> {
+export async function deploy(options: Options): Promise<Outcome> {
+  const { database, cloudflare, trial, log } = options;
   log("デプロイを始める");
   const previous = await cloudflare.current();
   log(`いまのバージョン: ${previous}`);
   // ここから upload までの失敗では、いまのバージョンが動き続ける
   await checkSettings(cloudflare, log);
   if (database) await migrate(cloudflare, database, log);
+  if (!trial) return release(options, previous);
+  const readiness = await trial.prepare();
+  // 前回の残りの片付けは、準備の中で済んでいる
+  if (readiness === "unverified") {
+    const outcome = await release({ ...options, trial: undefined }, previous);
+    return outcome === "deployed" ? "unverified" : outcome;
+  }
+  try {
+    if (readiness === "failed") throw new Error("発行を試す準備ができないので、デプロイしない");
+    return await release(options, previous);
+  } finally {
+    // 前のバージョンに戻すのを待たせないように、最後に片付ける
+    await trial.clean();
+  }
+}
+
+// アップロードし、確かめながら 100% にする。previous は、いまのバージョン
+async function release(
+  { commit, cloudflare, confirm, confirmImage, trial, log }: Options,
+  previous: string,
+): Promise<Outcome> {
   const id = await cloudflare.upload(commit);
   log(`アップロードしたバージョン: ${id}`);
 
@@ -90,7 +118,9 @@ export async function deploy({ commit, database, cloudflare, confirm, confirmIma
     await checkSettings(cloudflare, log);
     await confirm({ id, commit }, "public");
     log("100% で確かめた");
-    return "deployed";
+    const result = await trial?.run(id);
+    if (result === "failed") throw new Error("発行から削除までを確かめられない");
+    return result === "unverified" ? "unverified" : "deployed";
   } catch (error) {
     // デプロイの命令が失敗しても、反映されていることがあるので、必ず戻す
     log(`失敗したので、前のバージョンに戻す: ${describe(error)}`);

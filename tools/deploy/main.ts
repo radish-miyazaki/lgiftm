@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { type Api, createApi } from "../check-vulnerabilities/api.ts";
 import { checkBuild } from "./build.ts";
-import { createCloudflare, type Run } from "./cf.ts";
+import { createCloudflare, createQuery, type Run } from "./cf.ts";
 import { chooseSample, chooseTarget, createConfirm, createConfirmImage } from "./confirm.ts";
-import { deployAll, type Options } from "./deploy.ts";
+import { deployAll, isSuccess, type Options } from "./deploy.ts";
+import { createTrial } from "./trial.ts";
 
 const STAGING = "lgiftm-api-staging";
 const ROOT = join(import.meta.dirname, "../..");
@@ -80,19 +81,28 @@ try {
       const target = { ...chooseTarget(worker, process.env), worker, fetch, wait: setTimeout };
       const confirm = createConfirm(target);
       const sample = chooseSample(worker);
+      const log = (message: string) => console.log(`${worker.name}: ${message}`);
       return {
         commit,
         database: worker.database,
         cloudflare: createCloudflare(worker.name, run, setTimeout),
         confirm: isRehearsal && isApi ? rehearse(confirm) : confirm,
         confirmImage: sample && createConfirmImage(target, sample),
-        log: (message) => console.log(`${worker.name}: ${message}`),
+        trial: createTrial(worker, {
+          key: target.key,
+          createQuery: createQuery(run),
+          fetch,
+          wait: setTimeout,
+          now: Date.now,
+          log,
+        }),
+        log,
       };
     }),
     { isLatest: async () => (await readMain(api, repository)) === commit, log: console.log },
   );
   if (process.env["GITHUB_OUTPUT"]) await appendFile(process.env["GITHUB_OUTPUT"], `outcome=${outcome}\n`);
-  if (outcome === "restored" || outcome === "restore-failed") process.exitCode = 1;
+  if (!isSuccess(outcome)) process.exitCode = 1;
 } catch (error) {
   console.error(error instanceof Error ? error.message : "デプロイに失敗した");
   process.exitCode = 1;

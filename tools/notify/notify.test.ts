@@ -143,6 +143,7 @@ test("デプロイの失敗は、原因ごとに違う文面で知らせる", ()
   const failures = [
     text({ result: "failure", outcome: "restore-failed" }),
     text({ result: "failure", outcome: "restored" }),
+    text({ result: "failure", outcome: "unverified" }),
     text({ result: "failure", outcome: undefined }),
     text({ result: "skipped", outcome: undefined }),
     text({ result: "cancelled", outcome: undefined }),
@@ -157,6 +158,10 @@ test("結果が食い違うか不明なときは、成功と知らせない", ()
   assert.doesNotMatch(text({ result: "failure", outcome: "deployed" }), /✅/);
   // 戻せなかったことは、job の結果によらず知らせる
   assert.match(text({ result: "cancelled", outcome: "restore-failed" }), /戻せなかった/);
+  assert.match(
+    text({ result: "failure", outcome: "unverified" }),
+    /デプロイしたが、発行から削除までを確かめられなかった/,
+  );
 });
 
 test("古い commit をデプロイしなかったことは、失敗と区別する", () => {
