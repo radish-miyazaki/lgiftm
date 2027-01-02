@@ -1,6 +1,7 @@
 // cf を呼んで、Worker のバージョンとデプロイを操作する。cf の表示には account ID などが含まれるので、そのまま出力しない。
 import { join } from "node:path";
 import type { Cloudflare } from "./deploy.ts";
+import type { Query } from "./trial-database.ts";
 
 export type Result = { code: number | null; stdout: string; stderr: string };
 // uploaded は、アップロードの結果として cf がファイルに書いた内容
@@ -70,16 +71,48 @@ function describeFailure(stderr: string): string {
   return "番号なし";
 }
 
+// 文に入れるのは、ここで決めた言葉と失敗の番号だけなので、ログに出してよい
+export class CfError extends Error {}
+
+const createCall = (run: Run) => async (name: string, args: string[]) => {
+  const result = await run(args);
+  if (result.code !== 0) throw new CfError(`${name}に失敗した（${describeFailure(result.stderr)}）`);
+  return result;
+};
+
+// D1 の行を、列の名前と値の組にする
+function readRows(value: unknown): Record<string, unknown>[] {
+  const { columns, rows } = fields(value);
+  if (!Array.isArray(columns) || !Array.isArray(rows)) throw new CfError("cf の応答に、D1 の列と行がない");
+  return rows.map((row: unknown) => {
+    if (!Array.isArray(row) || row.length !== columns.length) throw new CfError("D1 の行と列の数が違う");
+    return Object.fromEntries(columns.map((name, index) => [String(name), row[index]]));
+  });
+}
+
+// database は D1 の ID。値は「-」で始まることがあり、オプションと読み違えられないように、JSON で渡す。
+// cf 1.4.0 の --local は d1 query に応答しないので、手元でも動く d1 raw を使う
+export const createQuery =
+  (run: Run) =>
+  (database: string): Query =>
+  async (statements) => {
+    const batch = JSON.stringify(statements);
+    const { stdout } = await createCall(run)("D1 の読み書き", ["d1", "raw", database, "--batch", batch]);
+    const parsed = parse(stdout);
+    const results = Array.isArray(parsed) ? parsed.map(fields) : [];
+    if (results.length !== statements.length) throw new CfError("cf の応答に、D1 の結果がそろっていない");
+    return results.map(({ success, results: table }) => {
+      if (success !== true) throw new CfError("D1 の文が成功していない");
+      return readRows(table);
+    });
+  };
+
 export function createCloudflare(
   worker: string,
   run: Run,
   wait: (milliseconds: number) => Promise<unknown>,
 ): Cloudflare {
-  async function call(name: string, args: string[]) {
-    const result = await run(args);
-    if (result.code !== 0) throw new Error(`${name}に失敗した（${describeFailure(result.stderr)}）`);
-    return result;
-  }
+  const call = createCall(run);
   return {
     async current() {
       const { stdout } = await call("デプロイの取得", ["workers", "deployments", "list", "--worker", worker]);
