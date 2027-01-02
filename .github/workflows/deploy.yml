@@ -25,7 +25,8 @@ jobs:
   staging:
     needs: check
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # 発行を確かめる時間と、失敗したときに戻して片付ける時間を含む
+    timeout-minutes: 50
     # main だけで使える
     environment: staging
     permissions:
