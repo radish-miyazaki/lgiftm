@@ -135,3 +135,50 @@ test("フォルダの間の import の向きを守らせる", () => {
   assert.equal(check(`${client}/gif/a.ts`, 'await import("../page.ts");').length, 1);
   assert.equal(check(`${client}/gif/a.ts`, 'export { a } from "../page.ts";').length, 1);
 });
+
+test("計算だけを行うコードから、画面や外部の処理を使わせない", () => {
+  const path = "client/src/client/motion/pose.gleam";
+  for (const source of [
+    "import gleam/float\nimport gleam/list.{map}\nimport gleam/option.{type Option, None, Some}",
+    "import core/phrase.{type Phrase}",
+    "import client/motion/easing as ease",
+    "// import lustre\n/// @external は使わない",
+  ]) {
+    assert.deepEqual(check(path, source), [], source);
+  }
+  for (const source of [
+    "import lustre",
+    "import lustre/effect.{type Effect}",
+    "import gleam/io",
+    "import gleam/json",
+    "import gleam/javascript/promise",
+    "import gleeunit",
+    "import core_extra/clock",
+    "import server/api",
+    "import client/page",
+    "import client/platform/timer",
+    "import client/editor/history",
+    "import client/motion_timer",
+    "import client/gif/gif_reader",
+    "import client/source",
+    '@external(javascript, "./now.ts", "now")\npub fn now() -> Int',
+    'pub fn one() { 1 }\n\n  @external(erlang, "a", "b")\nfn now() -> Int',
+  ]) {
+    assert.equal(check(path, source).length, 1, source);
+    assert.equal(check("client/src/client/motion.gleam", source).length, 1, source);
+    assert.equal(check("client/src/client/motion/easing/curve.gleam", source).length, 1, source);
+  }
+  for (const core of ["core/src/core/limit.gleam", "core/src/core/limit/gif.gleam"]) {
+    assert.deepEqual(check(core, "import core/phrase\nimport gleam/int\nimport gleam/string"), [], core);
+    for (const target of ["gleam/io", "gleam/json", "lustre/effect"]) {
+      assert.equal(check(core, `import ${target}`).length, 1, `${core} → ${target}`);
+    }
+  }
+  assert.equal(check("client/src/client/motion/a.ts").length, 1);
+  // ほかのフォルダでは、どれも使ってよい
+  const source =
+    'import lustre/effect\nimport gleam/io\n\n@external(javascript, "./now.ts", "now")\npub fn now() -> Int';
+  for (const other of ["page", "platform/clock", "editor/motion", "motion_timer"]) {
+    assert.deepEqual(check(`client/src/client/${other}.gleam`, source), [], other);
+  }
+});
